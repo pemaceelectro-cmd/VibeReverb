@@ -53,7 +53,7 @@ VibeReverb/
 └── tests/                      doctest unit tests + offline render tools
 ```
 
-**Dependencies.** iPlug2 sits in `dependencies/iPlug2`, with `IPLUG2_DIR` pointing to it. The copy on the PC is not a git checkout. It already contains `VST3_SDK` (MIT since 2026), `CLAP_SDK` and `CLAP_HELPERS` (MIT). The `dependencies/` folder is git-ignored. Its README records the exact iPlug2 revision so that a fresh clone can rebuild. A later option is to replace the copy with a git submodule pinned to an upstream commit. `nlohmann/json` (MIT), already present in `dependencies/json`, is used for presets. All of these licenses are compatible with GPL v3.
+**Dependencies.** iPlug2 sits in `dependencies/iPlug2`, with `IPLUG2_DIR` pointing to it. The copy on the PC is not a git checkout. It already contains `VST3_SDK` (MIT since 2026), `CLAP_SDK` and `CLAP_HELPERS` (MIT). The `dependencies/` folder is git-ignored. The repository README records the exact iPlug2 revision so that a fresh clone can rebuild (decided: local copy, no submodule). `nlohmann/json` (MIT), already present in `dependencies/json`, is used for presets. All of these licenses are compatible with GPL v3.
 
 **Separation rule.** Everything in `src/dsp`, `src/acoustics` and `src/spatial` builds without iPlug2. It is tested by `tests/` and can be rendered offline by a command-line tool. The plugin layer only maps parameters to engine settings.
 
@@ -64,8 +64,8 @@ VibeReverb/
 ```
  input (mono or stereo)
    │
-   ├──────────────► Dry EQ ──► dry gain ───────────────────────────────┐
-   │                                                                   │
+   ├─► DIRECT path: mic array / head model ─► Dry EQ ─► dry gain ──────┐
+   │      (spatialized dry, see below)                                 │
    ▼                                                                   │
  input gain ─► Pre-delay ─┬─► EARLY: image-source taps ─► reflection   │
                           │        filters ─► mic array / head model ──┤
@@ -80,7 +80,8 @@ VibeReverb/
 * **Source.** A mono input is one point source. A stereo input is two point sources (L and R), each with a position on the plan, set by a source width parameter. Each source has its own image sources. The FDN is shared and is fed by both sources, with different input gain vectors.
 * **Pre-delay** is a separate delay of 0–500 ms. It is added on top of the geometric direct-to-first-reflection gap. An option sets the gap to zero.
 * **Early/late crossover in time.** The late FDN is injected with a delay equal to the arrival time of the last order-2 reflection. A short crossfade window (the *mixing time*, auto or manual) hides the seam.
-* **Direct sound.** The wet path does not contain the direct sound by default. The dry path is the direct signal. An option (*Include direct path*) adds the geometric direct sound, with its distance attenuation and mic pickup, to the wet signal. This is useful at 100% wet.
+* **Spatialized dry signal (decided).** The dry path is the **direct sound rendered through the same mic array or head model** as the reverb. Each capsule (or ear) receives the source with its own propagation delay and its own polar-pattern gain at the arrival angle, so the dry signal is panned and time-aligned consistently with the room in every output format (stereo, 5.1, 7.1, binaural). By default the common delay and the 1/r distance loss are **normalized**: the nearest capsule gets zero added delay and the dry level matches the input level, so moving the source changes the image, not the overall dry level or latency. Two options exist: *Dry distance law* applies the real 1/r and delay, and *Dry bypass* passes the raw input (upmixed to the output format) for classic use.
+* **Wet signal.** The wet path contains early reflections and the late reverb only. It does **not** contain the direct sound by default, since the direct sound is carried by the spatialized dry path. An option (*Include direct path in wet*) adds it to the wet signal for 100%-wet use on an aux send.
 
 ---
 
@@ -236,7 +237,7 @@ A *continuous* option exposes p directly. An optional high-frequency narrowing o
 
 | Group | Parameters (approximate count) |
 |---|---|
-| Global | Dry, Wet, Early/Late balance, Pre-delay, Input gain, Output gain, Mix lock (≈ 7) |
+| Global | Dry, Wet, Early/Late balance, Pre-delay, Input gain, Output gain, Mix lock, Dry distance law, Dry bypass, Include direct path in wet (≈ 10) |
 | Room | Shape, Width, Length, Height, Size scale, polygon vertices (16 × X, Y), church template parameters, Temperature, Humidity (≈ 45) |
 | Positions | Source X/Y/Z/Width, Listener X/Y/Z/Yaw (8) |
 | Materials | Wall / Ceiling / Floor material and 8 absorption values each, Early diffusion (≈ 28) |
@@ -269,7 +270,7 @@ That makes about **280 parameters**. VST3 and CLAP handle this without trouble. 
 ### 9.1 Look
 
 * A **light monochrome** palette: off-white background, greys for structure, and **navy blue** (around `#1F2F5C`) as the only accent, used for active elements, curves and the listener marker. Typography is Roboto, which iPlug2 already bundles. Flat vectors only, no bitmaps, so the UI scales cleanly.
-* The window is **resizable**, from a minimum of 800×600 with comfortable margins at that size, to a default of 1000×700 and above. The layout is proportional, using iPlug2's `OnParentWindowResize` and layout functions. The size is remembered per instance.
+* The window is **resizable**, from a minimum of 800×600 with comfortable margins at that size, to a default of **900×650**, and above. The layout is proportional, using iPlug2's `OnParentWindowResize` and layout functions. The size is remembered per instance.
 
 ### 9.2 Layout
 
@@ -416,7 +417,7 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 | **M0** | Skeleton | CMake + iPlug2 project, VST3 + CLAP + APP, pass-through, empty tabbed UI with theme, CI | The plugin loads in a DAW and a CLAP host and resizes from 800×600 |
 | **M1** | FDN core | Delay lines, Householder (plain/nested), 8-band attenuation EQ, manual RT60, modulation, diffusers, stereo output | RT60 tests pass; CPU benchmark run |
 | **M2** | Room and early reflections | Shoebox geometry, materials, Eyring/Sabine, air absorption, image sources, reflection classes, decay modes | IR tests; early and late tails blend with no audible seam |
-| **M3** | Mics and stereo arrays | Listener/source positions, patterns, A/B, XY, ORTF, NOS, Blumlein, Decca, M/S, coherence shaping, width | Correct capsule tests; listening review |
+| **M3** | Mics and stereo arrays | Listener/source positions, spatialized dry path, patterns, A/B, XY, ORTF, NOS, Blumlein, Decca, M/S, coherence shaping, width | Correct capsule tests; listening review |
 | **M4** | EQs and smoothing | Dry/Wet EQ, solo, all smoothing and crossfades, full parameter set, state save/load | Click tests pass |
 | **M5** | UI | Plan view, Decay, Microphones, EQ graph, meters, presets, undo/redo, A/B | Full workflow possible from the UI |
 | **M6** | Surround and binaural | 5.1/7.1 surround tree, LFE, fold-down, head model | Format tests; listening review |
@@ -425,15 +426,15 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 
 ---
 
-## 15. Open questions for review
+## 15. Review decisions (2026-12-16)
 
-1. **Default window size**: 1000×700 (with an 800×600 minimum). Is that fine?
-2. **EQ slots**: 12 per EQ. Enough?
-3. **FDN orders**: offer {4, 8, 12, 16, 24, 32}, default 16?
-4. **Default for N ≥ 16**: *Nested Householder*, with plain Householder still selectable. OK?
-5. **Wet path without direct sound** by default, with the *Include direct path* option. OK?
-6. **iPlug2 as a local copy** (git-ignored, revision recorded), or a **git submodule** from upstream?
-7. **Standalone APP** target for debugging: keep it in releases or only in development builds?
+1. **Default window size:** 900×650, resizable, usable down to 800×600.
+2. **EQ slots:** 12 per EQ.
+3. **FDN orders:** {4, 8, 12, 16, 24, 32}, default 16; *Nested Householder* default for N ≥ 16, plain Householder selectable.
+4. **Wet path** carries no direct sound by default. **The dry signal is spatialized** through the mic array or head model (§3).
+5. **iPlug2** stays a local, git-ignored copy in `dependencies/iPlug2`.
+
+Still open: whether the Standalone APP target ships in releases or only in development builds.
 
 ---
 
