@@ -24,4 +24,9 @@ option(IPLUG_DEPLOY_PLUGINS "Deploy built plugins to system directories" OFF)
 include(${IPLUG2_DIR}/iPlug2.cmake)
 find_package(iPlug2 REQUIRED)
 
+enable_testing()
+
+# DSP engine + unit tests (no iPlug2 dependency).
+add_subdirectory(tests)
+
 add_subdirectory(plugin)

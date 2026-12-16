@@ -281,6 +281,151 @@ void TextToggle::OnMouseDown(float x, float y, const IMouseMod& mod)
 }
 
 // ---------------------------------------------------------------------------
+// EnumMenu
+// ---------------------------------------------------------------------------
+
+EnumMenu::EnumMenu(const IRECT& bounds, int paramIdx, const char* label)
+: IControl(bounds, paramIdx)
+{
+  if (label)
+    mLabel.Set(label);
+}
+
+void EnumMenu::OnInit()
+{
+  if (const IParam* pParam = GetParam())
+  {
+    if (!mLabel.GetLength())
+      mLabel.Set(pParam->GetName());
+    SetTooltip(pParam->GetName());
+  }
+}
+
+void EnumMenu::Draw(IGraphics& g)
+{
+  // Label on the first row, the current choice in an outlined box below.
+  const IRECT labelRect = mRECT.GetFromTop(2.f * th::kGrid);
+  const IRECT box = mRECT.GetReducedFromTop(2.f * th::kGrid + 4.f);
+  g.DrawText(th::Label(EAlign::Near), mLabel.Get(), labelRect);
+
+  if (mMouseIsOver)
+    g.FillRoundRect(th::kHover, box, 4.f);
+  g.DrawRoundRect(th::kLine, box, 4.f);
+
+  WDL_String str;
+  if (const IParam* pParam = GetParam())
+    pParam->GetDisplay(str);
+  g.DrawText(th::Value(EAlign::Near), str.Get(), box.GetReducedFromLeft(th::kGrid));
+
+  const float ax = box.R - 12.f;
+  const float ay = box.MH();
+  g.DrawLine(th::kTextSecondary, ax - 3.f, ay - 2.f, ax, ay + 2.f, nullptr, 1.5f);
+  g.DrawLine(th::kTextSecondary, ax, ay + 2.f, ax + 3.f, ay - 2.f, nullptr, 1.5f);
+}
+
+void EnumMenu::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  const IParam* pParam = GetParam();
+  if (!pParam)
+    return;
+  mMenu.Clear();
+  const int n = pParam->NDisplayTexts();
+  for (int i = 0; i < n; i++)
+    mMenu.AddItem(pParam->GetDisplayTextAtIdx(i));
+  mMenu.CheckItemAlone(pParam->Int() - static_cast<int>(pParam->GetMin()));
+  GetUI()->CreatePopupMenu(*this, mMenu, mRECT.GetReducedFromTop(2.f * th::kGrid + 4.f));
+}
+
+void EnumMenu::OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx)
+{
+  if (!pSelectedMenu || !GetParam())
+    return;
+  const int idx = pSelectedMenu->GetChosenItemIdx();
+  if (idx < 0)
+    return;
+  const IParam* pParam = GetParam();
+  GetDelegate()->BeginInformHostOfParamChangeFromUI(GetParamIdx());
+  SetValue(pParam->ToNormalized(pParam->GetMin() + idx));
+  SetDirty(true);
+  GetDelegate()->EndInformHostOfParamChangeFromUI(GetParamIdx());
+}
+
+// ---------------------------------------------------------------------------
+// ActionMenu
+// ---------------------------------------------------------------------------
+
+ActionMenu::ActionMenu(const IRECT& bounds, const char* label, std::vector<std::string> items, std::function<void(int)> onChoose)
+: IControl(bounds)
+, mLabel(label)
+, mItems(std::move(items))
+, mOnChoose(std::move(onChoose))
+{
+}
+
+void ActionMenu::Draw(IGraphics& g)
+{
+  if (mMouseIsOver)
+    g.FillRoundRect(th::kHover, mRECT, 4.f);
+  g.DrawRoundRect(th::kLine, mRECT, 4.f);
+  g.DrawText(th::Value(), mLabel.c_str(), mRECT.GetReducedFromRight(14.f));
+  const float ax = mRECT.R - 12.f;
+  const float ay = mRECT.MH();
+  g.DrawLine(th::kTextSecondary, ax - 3.f, ay - 2.f, ax, ay + 2.f, nullptr, 1.5f);
+  g.DrawLine(th::kTextSecondary, ax, ay + 2.f, ax + 3.f, ay - 2.f, nullptr, 1.5f);
+}
+
+void ActionMenu::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  mMenu.Clear();
+  for (const auto& item : mItems)
+    mMenu.AddItem(item.c_str());
+  GetUI()->CreatePopupMenu(*this, mMenu, mRECT);
+}
+
+void ActionMenu::OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx)
+{
+  if (!pSelectedMenu)
+    return;
+  const int idx = pSelectedMenu->GetChosenItemIdx();
+  if (idx >= 0 && idx < static_cast<int>(mItems.size()) && mOnChoose)
+    mOnChoose(idx);
+}
+
+// ---------------------------------------------------------------------------
+// LiveText
+// ---------------------------------------------------------------------------
+
+LiveText::LiveText(const IRECT& bounds, std::function<std::string()> getText, const IText& text)
+: IControl(bounds)
+, mGetText(std::move(getText))
+{
+  mText = text;
+  mIgnoreMouse = true;
+}
+
+bool LiveText::IsDirty()
+{
+  // Poll about four times per second at 60 fps.
+  if (++mFrames < 15)
+    return IControl::IsDirty();
+  mFrames = 0;
+  const std::string now = mGetText();
+  if (now != mLast)
+  {
+    mLast = now;
+    return true;
+  }
+  return IControl::IsDirty();
+}
+
+void LiveText::Draw(IGraphics& g)
+{
+  if (mLast.empty())
+    mLast = mGetText();
+  g.DrawText(mText, mLast.c_str(), mRECT);
+}
+
+// ---------------------------------------------------------------------------
 // PagePlaceholder
 // ---------------------------------------------------------------------------
 

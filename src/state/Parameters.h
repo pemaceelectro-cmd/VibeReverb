@@ -5,6 +5,8 @@
 // Never reorder, remove or reuse an ID (see docs/ARCHITECTURE.md, section 8.1).
 #pragma once
 
+#include "dsp/DecayBands.h"
+
 namespace iplug { class IPluginBase; }
 
 namespace vr {
@@ -22,8 +24,22 @@ enum EParams
   kWidth,           // %, stereo width of the wet signal
   kSpatialization,  // %, 0 = normalized latency/level, 100 = fully spatialized
 
-  kNumParams
+  // --- Late reverb engine (M1) ---
+  kFdnOrder,        // enum: 4, 8, 12, 16, 24, 32 delay lines
+  kFdnMatrix,       // enum: Householder, Nested Householder
+  kDiffusion,       // %, input diffusion
+  kModRate,         // Hz, delay modulation rate
+  kModDepth,        // ms, delay modulation depth
+
+  // --- Decay bands (M1): 12 band frequencies, then 12 RT60 values ---
+  kBandFreqFirst,
+  kRt60First = kBandFreqFirst + dsp::kNumDecayBands,
+
+  kNumParams = kRt60First + dsp::kNumDecayBands
 };
+
+/** FDN orders offered by kFdnOrder, in menu order. */
+inline constexpr int kFdnOrderValues[] = { 4, 8, 12, 16, 24, 32 };
 
 /** Version of the state chunk written by SerializeState(). Increment when the layout changes. */
 constexpr int kStateVersion = 1;

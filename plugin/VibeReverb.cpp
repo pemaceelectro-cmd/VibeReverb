@@ -7,10 +7,14 @@
 #if IPLUG_EDITOR
 #include "IControls.h"
 #include "ui/Controls.h"
+#include "ui/DecayGraph.h"
 #include "ui/Theme.h"
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <xmmintrin.h> // flush-to-zero / denormals-are-zero
 
 namespace th = vr::theme;
 
@@ -150,7 +154,46 @@ void VibeReverb::SelectPage(int index)
 {
   mSelectedPage = index;
   for (int i = 0; i < static_cast<int>(mPages.size()); i++)
-    mPages[i]->Hide(i != index);
+    for (IControl* pControl : mPages[i])
+      pControl->Hide(i != index);
+}
+
+void VibeReverb::SetParamFromUI(int paramIdx, double value)
+{
+  const double normalized = GetParam(paramIdx)->ToNormalized(value);
+  BeginInformHostOfParamChangeFromUI(paramIdx);
+  SendParameterValueFromUI(paramIdx, normalized);        // plug-in and host
+  SendParameterValueFromDelegate(paramIdx, normalized, true); // controls
+  EndInformHostOfParamChangeFromUI(paramIdx);
+}
+
+void VibeReverb::ApplyBandLayout(int presetIdx)
+{
+  // The current decay curve is kept: it is re-sampled at the new band frequencies.
+  vr::dsp::BandArray freqs {}, rt {};
+  for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+  {
+    freqs[k] = GetParam(vr::kBandFreqFirst + k)->Value();
+    rt[k] = GetParam(vr::kRt60First + k)->Value();
+  }
+  const vr::dsp::BandArray newFreqs = vr::dsp::BandLayoutPresets()[presetIdx].freqs;
+  const vr::dsp::BandArray newRt = vr::dsp::InterpolateRt60(vr::dsp::AttenuationDesigner::SanitizeFreqs(freqs, 96000.), rt, newFreqs);
+  for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+  {
+    SetParamFromUI(vr::kBandFreqFirst + k, newFreqs[k]);
+    SetParamFromUI(vr::kRt60First + k, newRt[k]);
+  }
+}
+
+void VibeReverb::ApplyRt60Preset(int presetIdx)
+{
+  // Presets are defined on the default layout and re-sampled at the current bands.
+  vr::dsp::BandArray freqs {};
+  for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+    freqs[k] = GetParam(vr::kBandFreqFirst + k)->Value();
+  const vr::dsp::BandArray rt = vr::dsp::InterpolateRt60(vr::dsp::DefaultBandFreqs(), vr::dsp::Rt60Presets()[presetIdx].rt60, freqs);
+  for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+    SetParamFromUI(vr::kRt60First + k, rt[k]);
 }
 
 void VibeReverb::BuildUI(IGraphics* pGraphics)
@@ -239,24 +282,85 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   place(new Fill(IRECT(), th::kLine), [tabs](const IRECT& b) { return IRECT(b.L, tabs(b).B - 1.f, b.R, tabs(b).B); });
   place(new Fill(IRECT(), th::kLine), [](const IRECT& b) { return b.GetFromBottom(th::kStripHeight).GetFromTop(1.f); });
 
-  // --- Tab pages (placeholders until their milestone) ---
+  // --- Tab pages ---
   struct PageInfo { const char* name; const char* description; const char* milestone; };
   static const PageInfo pages[] = {
     { "Room", "Plan view, dimensions, room shape, source and listener positions.", "Arrives in M2 (shoebox) and M7 (polygons and churches)" },
-    { "Decay", "Wall, ceiling and floor materials, 12-band RT60 curve and decay mode.", "Arrives in M1 and M2" },
+    { "Decay", nullptr, nullptr },
     { "Microphones", "Output format, microphone array, spacing, angle and polar patterns.", "Arrives in M3 (stereo) and M6 (surround and binaural)" },
     { "Equalizer", "Dry and wet parametric equalizers with band solo and analyzer.", "Arrives in M4" },
     { "Mix", "Dry, wet, early/late balance, spatialization and output levels.", "Arrives in M4" },
-    { "Engine", "Feedback delay network order, matrix, diffusion and modulation.", "Arrives in M1" },
+    { "Engine", nullptr, nullptr },
     { "Visualize", "3D waterfall and per-band energy decay curves.", "Arrives in M7" },
   };
+  constexpr int kDecayPage = 1;
+  constexpr int kEnginePage = 5;
 
   std::vector<std::string> tabNames;
-  for (const auto& p : pages)
+  mPages.assign(sizeof(pages) / sizeof(pages[0]), {});
+  for (int i = 0; i < static_cast<int>(mPages.size()); i++)
   {
-    tabNames.emplace_back(p.name);
-    mPages.push_back(place(new PagePlaceholder(IRECT(), p.name, p.description, p.milestone), content));
+    tabNames.emplace_back(pages[i].name);
+    if (pages[i].description)
+      mPages[i].push_back(place(new PagePlaceholder(IRECT(), pages[i].name, pages[i].description, pages[i].milestone), content));
   }
+
+  // Decay page: a toolbar with the band layout and RT60 preset menus, then the curve editor.
+  {
+    auto toolbar = [content](const IRECT& b) { return content(b).GetFromTop(32.f); };
+    std::vector<std::string> layouts, curves;
+    for (const auto& p : vr::dsp::BandLayoutPresets()) layouts.emplace_back(p.name);
+    for (const auto& p : vr::dsp::Rt60Presets()) curves.emplace_back(p.name);
+
+    auto& page = mPages[kDecayPage];
+    page.push_back(place(new ActionMenu(IRECT(), "Band layout", layouts, [this](int i) { ApplyBandLayout(i); }),
+                         [toolbar](const IRECT& b) { return toolbar(b).GetFromLeft(144.f); }));
+    page.back()->SetTooltip("Places the 12 bands; the current decay curve is kept");
+    page.push_back(place(new ActionMenu(IRECT(), "RT60 preset", curves, [this](int i) { ApplyRt60Preset(i); }),
+                         [toolbar](const IRECT& b) { return toolbar(b).GetFromLeft(296.f).GetFromRight(144.f); }));
+    page.back()->SetTooltip("Loads a decay curve (decay time per band)");
+    page.push_back(place(new ITextControl(IRECT(), "Drag a point: decay time.  Ctrl+drag: frequency.  Shift: fine.  Double-click: reset.",
+                                          th::Value(EAlign::Far).WithFGColor(th::kTextSecondary), COLOR_TRANSPARENT),
+                         [toolbar](const IRECT& b) { return toolbar(b).GetReducedFromLeft(312.f); }));
+    page.push_back(place(new DecayGraph(IRECT(), vr::kBandFreqFirst, vr::kRt60First, vr::dsp::kNumDecayBands),
+                         [content](const IRECT& b) { return content(b).GetReducedFromTop(32.f + th::kGrid); }));
+  }
+
+  // Engine page: network structure on the left, diffusion and modulation knobs, CPU load.
+  {
+    auto& page = mPages[kEnginePage];
+    auto column = [content](const IRECT& b) { return content(b).GetFromLeft(220.f); };
+    page.push_back(place(new ITextControl(IRECT(), "Feedback delay network", th::Label(EAlign::Near), COLOR_TRANSPARENT),
+                         [column](const IRECT& b) { return column(b).GetFromTop(20.f); }));
+    page.push_back(place(new EnumMenu(IRECT(), vr::kFdnOrder, "Order (delay lines)"),
+                         [column](const IRECT& b) { return column(b).GetFromTop(84.f).GetFromBottom(52.f); }));
+    page.push_back(place(new EnumMenu(IRECT(), vr::kFdnMatrix, "Feedback matrix"),
+                         [column](const IRECT& b) { return column(b).GetFromTop(148.f).GetFromBottom(52.f); }));
+    page.push_back(place(new ITextControl(IRECT(),
+                                          "More lines give a denser, smoother tail for more CPU. "
+                                          "The nested matrix mixes faster at 16 lines and above.",
+                                          th::Body().WithAlign(EAlign::Near).WithVAlign(EVAlign::Top), COLOR_TRANSPARENT),
+                         [column](const IRECT& b) { return column(b).GetFromTop(220.f).GetFromBottom(56.f); }));
+    page.push_back(place(new LiveText(IRECT(),
+                                      [this]() {
+                                        char buf[48];
+                                        std::snprintf(buf, sizeof(buf), "CPU %.1f %%", 100.f * mCpuLoad.load());
+                                        return std::string(buf);
+                                      },
+                                      th::Value(EAlign::Near).WithFGColor(th::kAccent)),
+                         [column](const IRECT& b) { return column(b).GetFromTop(252.f).GetFromBottom(20.f); }));
+    page.back()->SetTooltip("Share of the real-time budget used by the plug-in");
+
+    static const int knobs[] = { vr::kDiffusion, vr::kModRate, vr::kModDepth };
+    for (int i = 0; i < 3; i++)
+    {
+      page.push_back(place(new Knob(IRECT(), knobs[i]), [content, i](const IRECT& b) {
+        const IRECT area = content(b).GetReducedFromLeft(220.f + 3.f * th::kGrid);
+        return area.GetFromTop(th::kStripHeight - 2.f * th::kGrid).GetFromLeft(96.f * 3.f).SubRectHorizontal(3, i).GetHPadded(-4.f);
+      }));
+    }
+  }
+
   place(new TabBar(IRECT(), tabNames, [this](int index) { SelectPage(index); }), tabs);
   static_cast<TabBar*>(mLayout.back().first)->SetSelected(mSelectedPage);
   SelectPage(mSelectedPage);
@@ -287,15 +391,40 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
 
 #if IPLUG_DSP
 
+vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
+{
+  vr::dsp::ReverbSettings rs;
+  rs.order = vr::kFdnOrderValues[std::clamp(GetParam(vr::kFdnOrder)->Int(), 0, 5)];
+  rs.matrix = GetParam(vr::kFdnMatrix)->Int() ? vr::dsp::MatrixType::NestedHouseholder : vr::dsp::MatrixType::Householder;
+  for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+  {
+    rs.bandFreqs[k] = GetParam(vr::kBandFreqFirst + k)->Value();
+    rs.rt60[k] = GetParam(vr::kRt60First + k)->Value();
+  }
+  rs.decayScale = GetParam(vr::kDecay)->Value();
+  rs.size = GetParam(vr::kSize)->Value();
+  rs.preDelayMs = GetParam(vr::kPreDelay)->Value();
+  rs.diffusion = GetParam(vr::kDiffusion)->Value() / 100.;
+  rs.modRateHz = GetParam(vr::kModRate)->Value();
+  rs.modDepthMs = GetParam(vr::kModDepth)->Value();
+  rs.width = GetParam(vr::kWidth)->Value() / 100.;
+  return rs;
+}
+
 void VibeReverb::OnReset()
 {
   const double sr = GetSampleRate();
-  for (auto* s : { &mInputGain, &mOutputGain, &mDryGain })
+  for (auto* s : { &mInputGain, &mOutputGain, &mDryGain, &mWetGain })
     s->SetTime(20., sr);
 
   mInputGain.Reset(DBToAmp(GetParam(vr::kInputGain)->Value()));
   mOutputGain.Reset(DBToAmp(GetParam(vr::kOutputGain)->Value()));
   mDryGain.Reset(LevelToGain(GetParam(vr::kDry)->Value()));
+  mWetGain.Reset(LevelToGain(GetParam(vr::kWet)->Value()));
+
+  mEngine.SetSettings(ReadSettings());
+  mEngine.Prepare(sr); // allocates; OnReset is not called on the audio thread
+  mCpuLoad = 0.f;
 
   mInputMeterSender.Reset(sr);
   mOutputMeterSender.Reset(sr);
@@ -303,11 +432,17 @@ void VibeReverb::OnReset()
 
 void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 {
-  // M0: the signal passes through with input, dry and output gains. The reverb
-  // engine replaces this from M1 on. A mono input is copied to both outputs.
+  const auto startTime = std::chrono::steady_clock::now();
+
+  // Denormal numbers in decaying feedback loops are very slow on x86: flush them.
+  const unsigned int savedCsr = _mm_getcsr();
+  _mm_setcsr(savedCsr | 0x8040); // FTZ | DAZ
+
   mInputGain.SetTarget(DBToAmp(GetParam(vr::kInputGain)->Value()));
   mOutputGain.SetTarget(DBToAmp(GetParam(vr::kOutputGain)->Value()));
   mDryGain.SetTarget(LevelToGain(GetParam(vr::kDry)->Value()));
+  mWetGain.SetTarget(LevelToGain(GetParam(vr::kWet)->Value()));
+  mEngine.SetSettings(ReadSettings());
 
 #if defined(APP_API)
   const double inputEnable = mAppInputEnabled.load() ? 1. : 0.;
@@ -318,18 +453,51 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   const int nIn = std::max(1, NInChansConnected());
   const int nOut = NOutChansConnected();
 
-  for (int s = 0; s < nFrames; s++)
+  // Processed in chunks so that the float scratch buffers have a fixed size.
+  for (int pos = 0; pos < nFrames; pos += kChunk)
   {
-    const double gain = mInputGain.Process() * mDryGain.Process() * mOutputGain.Process();
-    const sample inL = static_cast<sample>(inputs[0][s] * inputEnable);
-    const sample inR = nIn > 1 ? static_cast<sample>(inputs[1][s] * inputEnable) : inL;
-    if (nOut > 0) outputs[0][s] = static_cast<sample>(inL * gain);
-    if (nOut > 1) outputs[1][s] = static_cast<sample>(inR * gain);
+    const int n = std::min(kChunk, nFrames - pos);
+    double inGain[kChunk];
+    for (int s = 0; s < n; s++)
+    {
+      inGain[s] = mInputGain.Process() * inputEnable;
+      const double l = inputs[0][pos + s] * inGain[s];
+      const double r = nIn > 1 ? inputs[1][pos + s] * inGain[s] : l; // mono input feeds both sides
+      mInL[s] = static_cast<float>(l);
+      mInR[s] = static_cast<float>(r);
+    }
+
+    // Wet: the reverb engine (no direct sound in the wet signal).
+    mEngine.Process(mInL.data(), mInR.data(), mWetL.data(), mWetR.data(), n);
+
+    // Dry + wet, then the output gain. In M1 the dry signal is not yet
+    // spatialized (that arrives with the microphones in M3).
+    for (int s = 0; s < n; s++)
+    {
+      const double dry = mDryGain.Process();
+      const double wet = mWetGain.Process();
+      const double out = mOutputGain.Process();
+      const double l = (dry * mInL[s] + wet * mWetL[s]) * out;
+      const double r = (dry * mInR[s] + wet * mWetR[s]) * out;
+      if (nOut > 0) outputs[0][pos + s] = static_cast<sample>(l);
+      if (nOut > 1) outputs[1][pos + s] = static_cast<sample>(r);
+    }
   }
+
+  _mm_setcsr(savedCsr);
 
   if (inputEnable > 0.)
     mInputMeterSender.ProcessBlock(inputs, nFrames, kCtrlTagInputMeter, nIn);
   mOutputMeterSender.ProcessBlock(outputs, nFrames, kCtrlTagOutputMeter, std::min(nOut, 2));
+
+  // CPU load: time spent over the duration of the block, smoothed.
+  const double spent = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
+  const double budget = nFrames / GetSampleRate();
+  if (budget > 0.)
+  {
+    const float load = static_cast<float>(spent / budget);
+    mCpuLoad = mCpuLoad.load() + 0.05f * (load - mCpuLoad.load());
+  }
 }
 
 void VibeReverb::OnIdle()

@@ -1,0 +1,117 @@
+// VibeReverb - Feedback Delay Network (docs/ARCHITECTURE.md, section 5).
+//
+//   x_in -> b -> (+) -> z^-m_i -> H_i(z) -> c -> y
+//                 ^                    |
+//                 +------ A <----------+
+//
+// * N lines (4 to 32), lengths derived from the room size, mutually prime at
+//   Size = 1. They glide when Size changes.
+// * Fractional (modulated, gliding) delays are read through a first-order
+//   all-pass interpolator, as in Dattorro (1997): its magnitude is exactly 1, so
+//   it adds no high-frequency loss to the loop (a Lagrange interpolator would
+//   shorten the decay above ~5 kHz). Slow modulation keeps its transients inaudible.
+// * A is a Householder matrix A = I - (2/N) 1 1^T (Jot 1992), or the Kronecker
+//   product H4 (x) H_(N/4) of two Householder matrices ("nested"), which mixes
+//   faster for large N. Both are orthogonal (lossless) and cost O(N).
+// * H_i(z) is the 12-band attenuation cascade of AttenuationEq.h.
+// * Each line's delay is modulated by its own slow sine (quadrature oscillator).
+// * Left input/output use the even lines, right input/output the odd lines.
+#pragma once
+
+#include "dsp/AttenuationEq.h"
+#include "dsp/Biquad.h"
+#include "dsp/DelayLine.h"
+
+#include <array>
+
+namespace vr::dsp {
+
+enum class MatrixType
+{
+  Householder = 0,
+  NestedHouseholder
+};
+
+class Fdn
+{
+public:
+  static constexpr int kMaxOrder = 32;
+  static constexpr int kOrders[] = { 4, 8, 12, 16, 24, 32 };
+
+  /** Shortest and longest base delays at Size = 1 (ms). */
+  static constexpr double kMinDelayMs = 11.;
+  static constexpr double kMaxDelayMs = 41.;
+  /** Size multiplier limits, used to size the buffers. */
+  static constexpr double kMaxSize = 4.;
+  static constexpr double kMaxModDepthMs = 2.;
+
+  /** Allocates every buffer for this sample rate. Not real-time safe. */
+  void Prepare(double sampleRate);
+
+  /** Silences the network (keeps the configuration). */
+  void Clear();
+
+  /** Sets the number of lines and computes their base lengths; clears the network. */
+  void SetOrder(int order);
+  int GetOrder() const { return mOrder; }
+
+  void SetMatrix(MatrixType type) { mMatrix = type; }
+
+  /** Sets the target delay lengths from the size multiplier; current delays glide towards them. */
+  void SetSize(double size);
+  /** Jumps to the target delays at once (use after SetOrder or on reset). */
+  void SnapDelays();
+
+  /** Average target delay length in samples (used by the filter design). */
+  double MeanDelay() const;
+  double TargetDelay(int line) const { return mTarget[line]; }
+
+  /** Computes the attenuation filters of every line for its target delay. */
+  void ApplyDesign(const AttenuationDesign& design);
+
+  /** Removes all attenuation: the network becomes lossless (used by the tests). */
+  void SetLossless();
+
+  void SetModulation(double rateHz, double depthMs);
+
+  /** Adds the network output to outL/outR for n samples. */
+  void Process(const float* inL, const float* inR, float* outL, float* outR, int n);
+
+  /** Energy currently stored in the delay lines (for the losslessness test). */
+  double StoredEnergy() const;
+
+private:
+  inline void ApplyMatrix(float* v) const;
+
+  double mFs = 48000.;
+  int mOrder = 16;
+  MatrixType mMatrix = MatrixType::NestedHouseholder;
+
+  std::array<DelayLine, kMaxOrder> mLines;
+  std::array<double, kMaxOrder> mBase {};    // base length at Size = 1 (samples)
+  std::array<double, kMaxOrder> mTarget {};  // target length (samples)
+  std::array<float, kMaxOrder> mCurrent {};  // current, gliding length (samples)
+
+  // Attenuation filters, stored section by section across the lines (structure of
+  // arrays) so that the compiler can vectorize the inner loop over the lines.
+  struct SectionBank
+  {
+    alignas(32) float b0[kMaxOrder], b1[kMaxOrder], b2[kMaxOrder], a1[kMaxOrder], a2[kMaxOrder];
+    alignas(32) float z1[kMaxOrder], z2[kMaxOrder];
+  };
+  std::array<SectionBank, kEqSections> mEq {};
+  std::array<float, kMaxOrder> mApState {}; // all-pass interpolator output memory
+  std::array<float, kMaxOrder> mLineGain {}; // broadband gain of each line (linear)
+  bool mLossless = false;
+
+  // Modulation: one quadrature oscillator (cos, sin) per line.
+  std::array<float, kMaxOrder> mOscCos {}, mOscSin {}, mOscRotC {}, mOscRotS {};
+  float mModDepth = 0.f; // samples
+  int mRenormCounter = 0;
+
+  // Input/output gains and signs.
+  float mIoGain = 0.f;
+  std::array<float, kMaxOrder> mSign {};
+};
+
+} // namespace vr::dsp

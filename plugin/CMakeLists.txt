@@ -12,6 +12,12 @@ iplug_add_plugin(VibeReverb
     ${VR_SRC_DIR}/state/Parameters.cpp
     ${VR_SRC_DIR}/state/Parameters.h
     ${VR_SRC_DIR}/dsp/Smoother.h
+    ${VR_SRC_DIR}/dsp/DelayLine.h ${VR_SRC_DIR}/dsp/Biquad.h ${VR_SRC_DIR}/dsp/Allpass.h
+    ${VR_SRC_DIR}/dsp/DecayBands.h
+    ${VR_SRC_DIR}/dsp/AttenuationEq.h ${VR_SRC_DIR}/dsp/AttenuationEq.cpp
+    ${VR_SRC_DIR}/dsp/Fdn.h ${VR_SRC_DIR}/dsp/Fdn.cpp
+    ${VR_SRC_DIR}/dsp/ReverbEngine.h ${VR_SRC_DIR}/dsp/ReverbEngine.cpp
+    ${VR_SRC_DIR}/ui/DecayGraph.h ${VR_SRC_DIR}/ui/DecayGraph.cpp
     ${VR_SRC_DIR}/ui/Theme.h
     ${VR_SRC_DIR}/ui/Controls.h
     ${VR_SRC_DIR}/ui/Controls.cpp

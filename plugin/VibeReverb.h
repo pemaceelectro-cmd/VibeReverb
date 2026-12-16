@@ -1,15 +1,17 @@
 // VibeReverb - plug-in class (iPlug2).
 //
-// Milestone M0: pass-through processing with smoothed gains, the parameter
-// table, state save/load, and the empty tabbed user interface.
+// Milestone M1: late reverb (feedback delay network with a 12-band decay),
+// smoothed gains, state save/load and the tabbed user interface.
 #pragma once
 
 #include "IPlug_include_in_plug_hdr.h"
 #include "ISender.h"
 
+#include "dsp/ReverbEngine.h"
 #include "dsp/Smoother.h"
 #include "state/Parameters.h"
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <utility>
@@ -55,11 +57,15 @@ private:
   void BuildUI(IGraphics* pGraphics);
   void ResizeToWindow(int windowWidth, int windowHeight);
   void SelectPage(int index);
+  /** Sets a parameter from a UI action (menu), informing the host and the controls. */
+  void SetParamFromUI(int paramIdx, double value);
+  void ApplyBandLayout(int presetIdx);
+  void ApplyRt60Preset(int presetIdx);
 
   // Each entry places one control from the current window bounds, so the
   // layout can be recomputed when the window is resized.
   std::vector<std::pair<IControl*, std::function<IRECT(const IRECT&)>>> mLayout;
-  std::vector<IControl*> mPages;
+  std::vector<std::vector<IControl*>> mPages; // controls of each tab page
   int mSelectedPage = 0;
 #endif
 
@@ -69,8 +75,17 @@ private:
   std::atomic<bool> mAppInputEnabled { false };
 #endif
 
+  // Share of the real-time budget used by ProcessBlock (smoothed), for the Engine page.
+  std::atomic<float> mCpuLoad { 0.f };
+
 #if IPLUG_DSP
-  vr::dsp::OnePoleSmoother mInputGain, mOutputGain, mDryGain;
+  /** Reads the parameters into the engine settings. */
+  vr::dsp::ReverbSettings ReadSettings() const;
+
+  static constexpr int kChunk = 256; // processing chunk (float scratch buffers)
+  vr::dsp::ReverbEngine mEngine;
+  std::array<float, kChunk> mInL {}, mInR {}, mWetL {}, mWetR {};
+  vr::dsp::OnePoleSmoother mInputGain, mOutputGain, mDryGain, mWetGain;
   IPeakAvgSender<2> mInputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };
   IPeakAvgSender<2> mOutputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };
 #endif

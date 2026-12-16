@@ -111,6 +111,54 @@ private:
   bool mState;
 };
 
+/** Shows a parameter's name and current choice; a click opens the list of choices. */
+class EnumMenu final : public IControl
+{
+public:
+  EnumMenu(const IRECT& bounds, int paramIdx, const char* label = nullptr);
+
+  void Draw(IGraphics& g) override;
+  void OnInit() override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+  void OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx) override;
+
+private:
+  WDL_String mLabel;
+  IPopupMenu mMenu;
+};
+
+/** Button that opens a list of actions ("Band layout", "RT60 preset", ...). */
+class ActionMenu final : public IControl
+{
+public:
+  ActionMenu(const IRECT& bounds, const char* label, std::vector<std::string> items, std::function<void(int)> onChoose);
+
+  void Draw(IGraphics& g) override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+  void OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx) override;
+
+private:
+  std::string mLabel;
+  std::vector<std::string> mItems;
+  std::function<void(int)> mOnChoose;
+  IPopupMenu mMenu;
+};
+
+/** Text read from a function a few times per second (e.g. the CPU load). */
+class LiveText final : public IControl
+{
+public:
+  LiveText(const IRECT& bounds, std::function<std::string()> getText, const IText& text);
+
+  void Draw(IGraphics& g) override;
+  bool IsDirty() override;
+
+private:
+  std::function<std::string()> mGetText;
+  std::string mLast;
+  int mFrames = 0;
+};
+
 /** Placeholder panel for a tab whose content arrives in a later milestone. */
 class PagePlaceholder final : public IControl
 {

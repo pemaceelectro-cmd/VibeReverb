@@ -170,7 +170,7 @@ A change to room size or delay length never jumps. Each delay line has a **read 
 ### 5.4 Modulation
 
 * A slow **sine or random LFO** (0.1–2 Hz, depth 0–1 ms) is applied to a subset of the delay lines, with a different phase per line. The *Modulation depth* and *Modulation rate* parameters control it.
-* Modulated reads use **cubic Lagrange interpolation**. All-pass interpolation is not used, because it produces transients when the read position moves.
+* Modulated reads inside the feedback loop use **first-order all-pass interpolation** (Dattorro 1997). It has a flat magnitude response, so it adds no loss to the loop. In the M1 tests, cubic Lagrange interpolation shortened the decay by about 35 % at 10 kHz, because its low-pass loss is applied on every trip round the loop. All-pass interpolation produces small transients when the read position moves fast. Here the modulation is slow (below 2 Hz, at most 2 ms deep) and size changes glide at no more than 1/16 sample per sample, so these transients stay inaudible. Cubic Lagrange interpolation is kept for the pre-delay, which is outside the loop.
 
 ### 5.5 Diffusion and output all-pass
 
@@ -401,6 +401,7 @@ The offline renderer `vibereverb-render.exe` processes a WAV with a preset and w
 | Householder feedback matrix | Householder 1958 (mathematics); Jot 1992 (FDN use) | A mathematical construct that was published long ago |
 | Frequency-dependent decay by attenuation filters in each line | Jot & Chaigne 1991 | Same as above |
 | Graphic-EQ attenuation filters (least-squares interaction matrix) | Välimäki & Liski 2017; Prawda, Schlecht & Välimäki 2019 | Published as academic papers. **⚠ To verify:** whether any patent was filed. Fallback: a simpler proportional design (independent shelving and peaking per band) with a small loss of accuracy |
+| All-pass fractional delay interpolation | Laakso et al. 1996; Dattorro 1997 | Published textbook method, decades old |
 | Delay-line modulation | Lexicon / Griesinger, 1980s | The 1980s patents have expired. The implementation is a generic LFO with interpolated reads. **⚠ To verify:** whether any specific modulation scheme from the 2000s (random walk with specific statistics) is still protected; we use only a sine LFO and a filtered-noise LFO |
 | Image-source method | Allen & Berry 1979; Borish 1984 | Published more than 40 years ago |
 | Sabine and Eyring formulas, ISO 9613-1 air absorption | 1900, 1930, 1993 | Scientific formulas and a published standard |
