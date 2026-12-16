@@ -284,6 +284,19 @@ That makes about **280 parameters**. VST3 and CLAP handle this without trouble. 
 * The window is **resizable**, from a minimum of 800×600 with comfortable margins at that size, to a default of **900×650**, and above. The layout is proportional, using iPlug2's `OnParentWindowResize` and layout functions. The size is remembered per instance.
 * **Zoom.** A zoom control in the header (menu: 50 %, 63 %, 75 %, 88 %, 100 %, 125 %, 150 %, 200 %, plus *Fit to window*; Ctrl + mouse wheel also works) scales the whole UI uniformly with IGraphics' draw scale. Below 800×600 the layout no longer reflows: the UI keeps its 800×600 layout and is scaled down instead, so it fits small screens and small host windows while staying usable. The zoom level is remembered per instance and as a global default in the user settings.
 
+### 9.1b Readability and design rules
+
+The interface must be **beautiful and readable**. These rules are checked at every UI milestone, at 100 % zoom and at the 800×600 minimum:
+
+* **Contrast.** All text and essential marks meet WCAG 2.1 AA contrast (≥ 4.5:1 for text, ≥ 3:1 for control outlines and curves) against the light background. The navy accent is never used for long text on grey.
+* **Type scale.** Roboto, three sizes only, defined at 100 % zoom: 15 px tab and section titles (Medium), 13 px labels, 12 px values and units. Nothing smaller than 11 px at 100 %. Numbers use tabular figures so values do not jitter while dragging.
+* **Spacing grid.** Everything sits on an 8 px grid, with at least 16 px between groups and a 24 px outer margin at 900×650 (16 px at 800×600). Controls are grouped in titled panels with thin 1 px grey separators, never boxes in boxes.
+* **One control style.** One knob design (flat ring with navy value arc), one slider, one toggle, one drop-down, used everywhere. Every control shows its **label, value and unit** (e.g. *Pre-delay 24 ms*). Hover shows a one-line tooltip with the full name and range. Double-click resets to default; Shift-drag gives fine adjustment; a click on the value allows typing it.
+* **Calm colour.** Greys for structure, navy only for what is active or selected (the current tab, the value arcs, the listener, the selected band). Error and warning states use the only other colour, a muted red, and always come with text.
+* **Graphs.** Axes labelled with units, a light grid at musical or decade steps (frequency on a log axis, time in ms/s, level in dB), anti-aliased curves 1.5–2 px wide, and a value readout under the cursor.
+* **Sharp at any size.** Vector drawing only, 1 px lines snapped to the pixel grid, correct rendering on high-DPI screens (125 %, 150 %, 200 % Windows scaling) and at every zoom step.
+* **Design review.** A static mock-up of every tab (SVG/PNG) is produced and approved before the M5 UI work, and screenshots at 800×600 and 900×650 are attached to each UI pull request.
+
 ### 9.2 Layout
 
 ```
@@ -432,7 +445,7 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 | **M2** | Room and early reflections | Shoebox geometry, materials, Eyring/Sabine, air absorption, image sources, reflection classes, decay modes | IR tests; early and late tails blend with no audible seam |
 | **M3** | Mics and stereo arrays | Listener/source positions, spatialized dry path, patterns, A/B, XY, ORTF, NOS, Blumlein, Decca, M/S, coherence shaping, width | Correct capsule tests; listening review |
 | **M4** | EQs and smoothing | Dry/Wet EQ, solo, all smoothing and crossfades, full parameter set, state save/load | Click tests pass |
-| **M5** | UI | Plan view, Decay, Microphones, EQ graph, meters, presets, undo/redo, A/B | Full workflow possible from the UI |
+| **M5** | UI | Approved mock-ups of every tab, then plan view, Decay, Microphones, EQ graph, meters, presets, undo/redo, A/B | Full workflow possible from the UI |
 | **M6** | Surround and binaural | 5.1/7.1 surround tree, LFE, fold-down, head model, optional pinna echoes | Format tests; listening review |
 | **M7** | Shapes and visualization | Polygon and church templates with visibility, 3D waterfall, EDC display, optimization | Performance targets of §11 met |
 | **M8** | Release 1.0 | 30 presets, documentation, installer (Inno Setup), `PATENTS.md` complete | Tagged v1.0.0 release on GitHub |
