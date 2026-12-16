@@ -1,0 +1,455 @@
+# VibeReverb — Architecture Plan
+
+**Plugin:** VibeReverb · **Manufacturer:** VibeOrgan · **License:** GPL v3
+**Formats:** VST3, CLAP (plus a Standalone APP target for debugging) · **Platform:** Windows x64
+**Toolchain:** Visual Studio 2026 (MSVC v145), CMake ≥ 4.2 (generator `Visual Studio 18 2026`), iPlug2 with the NanoVG backend
+**Status:** draft for review. No plugin code is written until this plan is approved.
+
+---
+
+## 1. Goals
+
+VibeReverb is a physically informed algorithmic reverb. It simulates a room from its geometry and its materials, and it keeps every acoustic quantity editable by hand.
+
+1. Early reflections come from a **2nd-order image-source model**. Each reflection is filtered by the frequency-dependent absorption of the surfaces it hits.
+2. The late reverb is a **Feedback Delay Network (FDN)** with a **Householder** feedback matrix. The order is adjustable from 4 to 32 lines.
+3. The decay is **frequency dependent on 8 bands with adjustable crossover frequencies**. An attenuation equalizer inside the loop of each delay line produces a target RT60 per band.
+4. Delay lines are **modulated** to avoid metallic ringing. Each output channel goes through an **all-pass diffuser**.
+5. A **single listening point** carries a **microphone array**: A/B, XY, ORTF, NOS, Blumlein, Decca tree, surround tree. Spacing, angle and polar pattern are adjustable. The plugin outputs **stereo, 5.1, 7.1 or binaural**. Binaural uses a documented public-domain algorithmic head model.
+6. Source and listener sit on one plan view. Both have a height. The listener has an orientation.
+7. The **dry and wet signals each have a parametric equalizer**. Bands can be added anywhere, with bell, shelf, high-pass and low-pass types, and any single band can be soloed.
+8. Every parameter is **automatable and click-free**.
+9. The UI is light and monochrome with a **navy blue accent**, tabbed and resizable. It is usable at 800×600. It shows a **3D waterfall** of the decay and a **plan view** of the room.
+10. **CPU use stays low** at 44.1, 48 and 96 kHz and above.
+11. **Freedom to operate.** The plugin uses only published methods whose patents have expired or that were never patented (see §13).
+
+Out of scope for v1: freeze, gate, ducking, macOS, AU/AAX, convolution, pinna (HRTF) modelling, multiple listeners.
+
+---
+
+## 2. Repository layout
+
+```
+VibeReverb/
+├── LICENSE                     GPL v3
+├── README.md
+├── .gitignore
+├── CMakeLists.txt              top level: plugin + tests
+├── CMakePresets.json           "win-vs2026" preset (Visual Studio 18 2026, x64)
+├── docs/
+│   ├── ARCHITECTURE.md         this document
+│   ├── DSP.md                  equations and references (written during M1–M6)
+│   └── PATENTS.md              detailed freedom-to-operate notes (§13 grows into this)
+├── dependencies/               NOT versioned (see below)
+│   └── iPlug2/                 local copy of iPlug2 with VST3_SDK and CLAP_SDK
+├── plugin/                     iPlug2 project: config.h, VibeReverb.h/.cpp, resources/
+├── src/
+│   ├── dsp/                    pure C++17, no iPlug2 dependency, unit tested
+│   ├── acoustics/              room geometry, materials, Sabine/Eyring, image sources
+│   ├── spatial/                mic arrays, polar patterns, head model, output formats
+│   ├── state/                  parameter table, presets, undo/redo, A/B
+│   └── ui/                     IGraphics controls: plan view, waterfall, EQ graph, meters
+├── presets/                    factory presets as JSON
+└── tests/                      doctest unit tests + offline render tools
+```
+
+**Dependencies.** iPlug2 sits in `dependencies/iPlug2`, with `IPLUG2_DIR` pointing to it. The copy on the PC is not a git checkout. It already contains `VST3_SDK` (MIT since 2026), `CLAP_SDK` and `CLAP_HELPERS` (MIT). The `dependencies/` folder is git-ignored. Its README records the exact iPlug2 revision so that a fresh clone can rebuild. A later option is to replace the copy with a git submodule pinned to an upstream commit. `nlohmann/json` (MIT), already present in `dependencies/json`, is used for presets. All of these licenses are compatible with GPL v3.
+
+**Separation rule.** Everything in `src/dsp`, `src/acoustics` and `src/spatial` builds without iPlug2. It is tested by `tests/` and can be rendered offline by a command-line tool. The plugin layer only maps parameters to engine settings.
+
+---
+
+## 3. Signal flow
+
+```
+ input (mono or stereo)
+   │
+   ├──────────────► Dry EQ ──► dry gain ───────────────────────────────┐
+   │                                                                   │
+   ▼                                                                   │
+ input gain ─► Pre-delay ─┬─► EARLY: image-source taps ─► reflection   │
+                          │        filters ─► mic array / head model ──┤
+                          │                                       (wet bus, N_out ch)
+                          └─► input diffusion (all-pass) ─► LATE: FDN  │
+                                   ─► output matrix ─► output all-pass │
+                                   ─► mic-array coherence shaping ─────┤
+                                                                       ▼
+                          early/late balance ─► Wet EQ ─► width ─► wet gain ─► Σ ─► out
+```
+
+* **Source.** A mono input is one point source. A stereo input is two point sources (L and R), each with a position on the plan, set by a source width parameter. Each source has its own image sources. The FDN is shared and is fed by both sources, with different input gain vectors.
+* **Pre-delay** is a separate delay of 0–500 ms. It is added on top of the geometric direct-to-first-reflection gap. An option sets the gap to zero.
+* **Early/late crossover in time.** The late FDN is injected with a delay equal to the arrival time of the last order-2 reflection. A short crossfade window (the *mixing time*, auto or manual) hides the seam.
+* **Direct sound.** The wet path does not contain the direct sound by default. The dry path is the direct signal. An option (*Include direct path*) adds the geometric direct sound, with its distance attenuation and mic pickup, to the wet signal. This is useful at 100% wet.
+
+---
+
+## 4. Room model (`src/acoustics`)
+
+### 4.1 Geometry
+
+| Shape | Description | Early-reflection method |
+|---|---|---|
+| **Shoebox** (default) | Width × Length × Height, in metres | Exact image-source method (Allen & Berry 1979) |
+| **Free polygon** | 3 to 16 vertices on the plan, vertical walls, flat ceiling at height H | Image sources mirrored across each wall segment, with a visibility test (Borish 1984) |
+| **Church templates** | Parametric polygons: basilica (nave + aisles), Latin cross (nave + transept + apse), rotunda (polygonal approximation of a circle). The vault is described by springing height and crown height | Polygon method. The vault is approximated by a flat ceiling at the *equivalent height* (volume ÷ floor area). The real vault volume and surface still drive the late reverb |
+
+The geometry module computes **volume V, surface areas per surface class (walls, ceiling, floor), floor area and mean free path 4V/S**. Both the late reverb and the delay-length design use these.
+
+Non-convex polygons (cross shapes) use a 2D segment-visibility test for each order-1 and order-2 image. The cost is bounded: at most 16 walls give 16 + 16×15 = 256 candidate horizontal images. They are evaluated off the audio thread, and only valid images are kept, with a cap of 64 taps per source.
+
+### 4.2 Materials and absorption
+
+* **Three surface classes**, as specified: *Walls* (one setting for all walls), *Ceiling*, *Floor*.
+* Each class has **8 absorption coefficients**, one per decay band (§5.3). They can be chosen from a material library (concrete, brick, plaster, wood panel, glass, carpet, curtain, audience, stone, acoustic tile, etc.) or edited per band. A library material is defined at octave centres from 125 Hz to 4 kHz and is interpolated in log-frequency to the 8 user band frequencies.
+* The library values are compiled from openly published tables, and each entry cites its source in `presets/materials.json`. Numeric measurement data is factual. Each source is still checked before inclusion.
+* **Air absorption** follows ISO 9613-1, with temperature and humidity parameters. It applies to both the image-source path lengths and the late decay.
+
+### 4.3 RT60 per band
+
+Three **decay modes**:
+
+1. **Physical.** RT60 per band comes from the Eyring formula (Sabine as an option) with air absorption:
+   `T60(f) = 0.161·V / ( −S·ln(1 − ᾱ(f)) + 4·m(f)·V )`
+2. **Manual.** Eight RT60 values in seconds are set directly.
+3. **Hybrid.** The physical RT60 is multiplied by a per-band trim (0.25× to 4×) plus a global *Decay* multiplier.
+
+The plan view shows the resulting RT60 curve live. The Decay tab shows the curve too.
+
+### 4.4 Image-source early reflections
+
+* **Shoebox, order ≤ 2.** Per source there are 1 direct path (optional), 6 first-order images and 18 second-order images, so 25 paths.
+* For each image the module computes the **arrival time** (fractional delay), the **1/r spreading gain**, the **arrival direction** (azimuth and elevation relative to the listener orientation), and the **list of surfaces hit**.
+* **Reflection filter classes.** An order-2 path hits one of 8 surface combinations: ∅, W, C, F, WW, WC, WF, CF. Each class has one filter whose magnitude is the product of the reflection coefficients √(1−α) per band, fitted by the 8-band graphic EQ design of §5.3. Images are summed into **one multi-tap delay per class and per output channel**, then filtered once per class. The cost is 8 filters per output channel, whatever the number of images.
+* **Smoothness.** When the room, the source or the listener moves, the tap delays glide (rate-limited, ≤ 1 sample/sample) and gains are ramped. A large jump crossfades between two tap sets over 30 ms.
+* An optional **early diffusion** control blurs each tap into a short all-pass cluster. It imitates surface scattering, which the pure image-source model lacks.
+
+---
+
+## 5. Late reverb: FDN (`src/dsp/fdn`)
+
+### 5.1 Structure
+
+```
+x_in ─► b (input gains) ─►(+)─► z^{-m_i} ─► H_i(z) attenuation EQ ─┬─► c (output gains) ─► y
+                           ▲                                        │
+                           └──────────── A (Householder) ◄──────────┘
+```
+
+* **Order N ∈ {4, 8, 12, 16, 24, 32}** is an *Engine → Quality* parameter. The default is 16, and the CPU table in §11 guides the choice.
+* **Feedback matrix: Householder**, `A = I − (2/N)·1·1ᵀ`. It is orthogonal (lossless), and applying it costs O(N): one sum and one scaled subtraction. For N ≥ 16, a single Householder matrix leaves a large diagonal (1 − 2/N), which mixes slowly. The *Matrix* setting therefore offers:
+  * `Householder` (plain, as requested)
+  * `Nested Householder` (default for N ≥ 16): the Kronecker product of small Householder matrices, e.g. H₄ ⊗ H₄. It is still orthogonal and costs O(N·log N), but it mixes much faster (Jot 1992).
+* **Delay lengths** are derived from the room: mutually prime lengths spread around the mean free path, between 0.5× and 2× of it, with a minimum of about 3 ms. They are scaled by the *Size* parameter and computed in samples for the current sample rate.
+
+### 5.2 Delay-length changes without clicks
+
+A change to room size or delay length never jumps. Each delay line has a **read pointer that glides** toward its new length at a bounded rate. This gives a smooth, slight Doppler effect, which is acceptable in a reverb tail. For large changes, preset loads, and changes of the FDN order, the engine runs a **second FDN instance** and **crossfades** between the two over 50–150 ms. Memory for the maximum order and maximum delays is pre-allocated, so the audio thread never allocates.
+
+### 5.3 Frequency-dependent decay on 8 bands
+
+* **8 bands with adjustable centre frequencies.** The defaults are 63, 125, 250, 500, 1k, 2k, 4k and 8k Hz. Band 1 is a low shelf, bands 2–7 are peaking filters and band 8 is a high shelf.
+* For delay line *i* of length *m_i* samples, the target gain per band in dB is
+  `G_i(f_k) = −60 · m_i / (fs · T60(f_k))`
+* `H_i(z)` is a **cascade of 8 biquads** (a graphic equalizer). Its gains come from the target dB values through the interaction-matrix least-squares design of *Välimäki & Liski 2017 / Prawda, Schlecht & Välimäki 2019*. That design accounts for the overlap of neighbouring bands and keeps the error under about 1 dB.
+* The **coefficients are computed off the audio thread** when T60 or the band frequencies change. They are swapped in atomically and interpolated per block.
+* **Stability guard.** Every band gain is clamped so that |H_i| < 1 at all frequencies. Since A is orthogonal, the loop is stable.
+* **Tone correction.** An optional output EQ `T(z)` equalizes the initial spectral colour of the tail (Jot's tonal correction). The early/late spectral balance is then set by the materials and not by the loop filters.
+
+### 5.4 Modulation
+
+* A slow **sine or random LFO** (0.1–2 Hz, depth 0–1 ms) is applied to a subset of the delay lines, with a different phase per line. The *Modulation depth* and *Modulation rate* parameters control it.
+* Modulated reads use **cubic Lagrange interpolation**. All-pass interpolation is not used, because it produces transients when the read position moves.
+
+### 5.5 Diffusion and output all-pass
+
+* **Input diffusion.** Four Schroeder all-passes in series before the FDN build echo density quickly. *Diffusion* sets their gain.
+* **Output all-pass.** Each output channel has its own series of 2–3 all-passes, with different, mutually prime delays. They decorrelate the channels and smooth the start of the tail, as requested.
+
+### 5.6 Output matrix and channel coherence
+
+The FDN has N line outputs. Each output channel *j* takes a different **orthogonal output vector** cⱼ, built from columns of a Hadamard matrix, so the channels are mutually decorrelated. The mic array (§6) then sets the **target inter-channel coherence** of the late field. Two channels are mixed as `y_L' = a·y_L + b·y_R` with (a, b) chosen per frequency region by a 2-band crossover: spaced omnis are coherent at low frequencies and decorrelated at high frequencies, while coincident cardioids are partially coherent across the whole range. The *Width* control scales the side component afterwards.
+
+---
+
+## 6. Listener, microphone arrays and output formats (`src/spatial`)
+
+### 6.1 Listening point
+
+There is a single listener with **X, Y, height Z, and yaw orientation**. A source has X, Y, Z, with a width for stereo sources. Both are dragged on the plan view. Height is edited in a side field or with the mouse wheel. Placement is clamped inside the room polygon.
+
+### 6.2 Polar patterns
+
+A first-order pattern has the form `g(θ) = p + (1 − p)·cos θ`:
+
+| Pattern | p |
+|---|---|
+| Omni | 1.0 |
+| Wide cardioid | 0.7 |
+| Cardioid | 0.5 |
+| Supercardioid | 0.37 |
+| Hypercardioid | 0.25 |
+| Figure-8 | 0.0 |
+
+A *continuous* option exposes p directly. An optional high-frequency narrowing of omnis is available (a one-pole shelf with angle-dependent gain).
+
+### 6.3 Arrays
+
+| Format | Arrays (defaults, all editable: spacing, angle, pattern) |
+|---|---|
+| Stereo | A/B (spacing 0–3 m), XY (90°), ORTF (17 cm, 110°), NOS (30 cm, 90°), Blumlein (fig-8, 90°), Decca tree (L/R 2 m, C 1.5 m forward, C feeds L/R at −3 dB), Mid-Side (decoded) |
+| 5.1 | **Surround tree** (default): Decca-style front L/C/R plus rear omni or cardioid pair (spacing and offset adjustable). LFE = low-passed sum (120 Hz), level adjustable, off by default |
+| 7.1 | Surround tree plus a side pair (Ls/Rs) and a rear pair (Lrs/Rrs) |
+| Binaural | Head model (§6.4) |
+
+**Early reflections.** Each capsule receives each image with its **own delay** (from the capsule position) and its **own gain** (from the pattern at the arrival angle). Capsules share the per-class reflection filters, which are applied after the per-capsule tap sums.
+
+**Late field.** Each capsule gets one decorrelated FDN output (§5.6). Its level is scaled by the capsule's **diffuse-field sensitivity** (√(p² + (1−p)²/3)). Coherence between capsules follows the array geometry.
+
+**Output format selection.** The output format (Stereo / 5.1 / 7.1 / Binaural) is a **user parameter**. It is not inferred from the host track, as requested. The plugin declares channel I/O `1-2 2-2 1-6 2-6 1-8 2-8`. If the host bus has fewer channels than the chosen format, the plugin folds down with ITU-R BS.775 coefficients and shows a warning in the header.
+
+### 6.4 Binaural head model (public-domain building blocks)
+
+* **ITD.** Woodworth's spherical-head formula (1938): `τ(θ) = (a/c)·(θ + sin θ)`, with head radius *a* (default 8.75 cm, adjustable).
+* **ILD and head shadow.** The one-pole/one-zero spherical head-shadow filter published by Brown & Duda (1998), using only the spherical-head part. It approximates Rayleigh's rigid-sphere solution.
+* **Shoulder/torso echo** (optional, on by default). A single delayed and low-passed reflection whose delay depends on elevation.
+* **Not included:** any pinna model, any front/back asymmetry filter, and any near-field compensation (see §13).
+* **Late reverb in binaural.** Two decorrelated FDN outputs. Their coherence follows the diffuse-field interaural coherence of a rigid sphere, approximated by a frequency-dependent mix (high coherence below ~400 Hz, low above ~1.5 kHz).
+
+---
+
+## 7. Equalizers (`src/dsp/eq`)
+
+* There are two EQs, **Dry EQ** and **Wet EQ**, each with **12 band slots**. iPlug2 needs a fixed parameter count, so "adding a band" means enabling a free slot. Double-clicking anywhere on the graph enables the next free slot at that frequency and gain. Unused slots cost no CPU.
+* Each band has these parameters: *On*, *Type*, *Frequency*, *Gain*, *Q*, *Slope* (filter types only).
+* **Types:** bell, low shelf, high shelf, high-pass and low-pass (12/24/36/48 dB/oct as cascaded Butterworth biquads), notch, band-pass, tilt.
+* **Coefficients.** RBJ "Audio EQ Cookbook" formulas, which are freely published. Bell and shelf bands use bilinear frequency warping compensation near Nyquist, so curves look the same at 44.1 kHz and 96 kHz.
+* **Solo / listen.** Alt-click (or the headphone icon) on a band routes that EQ's output through a band-pass centred on the band, matched to its Q, so only that region is heard. For a HP or LP band, the region it removes is heard instead. Solo state is a UI-only action. It is not saved and not automatable, so a session never opens soloed.
+* **Display.** The graph shows the response curve of each band, the summed curve, and a real-time analyzer (pre/post, FFT computed on the UI thread from an `ISender` stream).
+* **Topology.** Biquads are realized in Transposed Direct Form II. Coefficients are smoothed per sample when a frequency or gain is moving. When a band type changes, the old and new filters are crossfaded.
+
+---
+
+## 8. Parameters, automation and smoothing (`src/state`)
+
+### 8.1 Parameter groups (all automatable)
+
+| Group | Parameters (approximate count) |
+|---|---|
+| Global | Dry, Wet, Early/Late balance, Pre-delay, Input gain, Output gain, Mix lock (≈ 7) |
+| Room | Shape, Width, Length, Height, Size scale, polygon vertices (16 × X, Y), church template parameters, Temperature, Humidity (≈ 45) |
+| Positions | Source X/Y/Z/Width, Listener X/Y/Z/Yaw (8) |
+| Materials | Wall / Ceiling / Floor material and 8 absorption values each, Early diffusion (≈ 28) |
+| Decay | Decay mode, Global decay multiplier, 8 band frequencies, 8 manual RT60 values, 8 hybrid trims (≈ 26) |
+| Engine | FDN order, Matrix type, Diffusion, Modulation rate and depth, Mixing time, Tone correction, Include direct path (≈ 8) |
+| Spatial | Output format, Array type, Spacing, Angle, Pattern (L/R and C/rear separately), Centre level, LFE level and on/off, Width, Head radius, Torso echo (≈ 14) |
+| EQs | 2 × 12 slots × 6 parameters (144) |
+
+That makes about **280 parameters**. VST3 and CLAP handle this without trouble. Parameter IDs are a stable enum. New parameters are **only appended**, never reordered, so saved sessions keep loading.
+
+### 8.2 Threading model
+
+* **Audio thread.** It reads parameter values, runs the smoothers and the DSP. It never allocates, never locks and never does I/O.
+* **Worker thread (*Designer*).** It recomputes heavy derived data whenever relevant parameters change, debounced to about 20 ms: geometry, V/S, T60, the image-source list, FDN delay lengths, and graphic-EQ and reflection-filter coefficients. The result is published through a lock-free triple buffer and picked up at the next block boundary.
+* **UI thread.** It handles drawing, the waterfall rendering request (§9.3), presets and undo.
+
+### 8.3 Smoothing (click-free)
+
+| Kind | Method |
+|---|---|
+| Gains, mix, width | One-pole per-sample smoothing (~20 ms) |
+| Filter coefficients | Per-sample linear interpolation of coefficients over the block, or crossfade on topology change |
+| Delay times (pre-delay, taps, FDN lines) | Rate-limited glide; crossfade beyond a threshold |
+| Discrete choices (order, array, format, shape) | Dual-engine crossfade, 50–150 ms |
+
+---
+
+## 9. User interface (`src/ui`)
+
+### 9.1 Look
+
+* A **light monochrome** palette: off-white background, greys for structure, and **navy blue** (around `#1F2F5C`) as the only accent, used for active elements, curves and the listener marker. Typography is Roboto, which iPlug2 already bundles. Flat vectors only, no bitmaps, so the UI scales cleanly.
+* The window is **resizable**, from a minimum of 800×600 with comfortable margins at that size, to a default of 1000×700 and above. The layout is proportional, using iPlug2's `OnParentWindowResize` and layout functions. The size is remembered per instance.
+
+### 9.2 Layout
+
+```
+┌───────────────────────────────────────────────────────────────────────┐
+│ VibeReverb   [Preset ▾] ◄ ►  [A|B] [↶][↷]        IN ▮▮   OUT ▮▮▮▮▮▮ │  header + meters
+├───────┬──────┬─────────────┬───────────┬────┬──────────┬──────────────┤
+│ Room  │Decay │ Microphones │ Equalizer │Mix │ Engine   │ Visualize    │  tabs
+├───────┴──────┴─────────────┴───────────┴────┴──────────┴──────────────┤
+│                                                                       │
+│                      tab content                                      │
+│                                                                       │
+├───────────────────────────────────────────────────────────────────────┤
+│ Dry ◯   Wet ◯   Pre-delay ◯   Decay ◯   Size ◯   Width ◯             │  always-visible strip
+└───────────────────────────────────────────────────────────────────────┘
+```
+
+| Tab | Content |
+|---|---|
+| **Room** | Plan view: room outline, editable polygon vertices, source (with stereo width), listener with orientation and mic capsules drawn to scale, order-1 and order-2 image rays shown on hover. Dimensions, shape selector, church templates, temperature and humidity |
+| **Decay** | Materials for walls, ceiling and floor (library plus 8-band editors), decay mode, RT60 curve (physical / manual / hybrid), band frequency editor |
+| **Microphones** | Output format, array type, spacing, angle, patterns (polar plot), width, head radius |
+| **Equalizer** | Dry and Wet EQ graphs with analyzer, band editing and solo |
+| **Mix** | Dry/Wet/Early/Late, pre-delay, levels, direct path, LFE |
+| **Engine** | FDN order, matrix, diffusion, modulation, mixing time, tone correction, a CPU readout |
+| **Visualize** | 3D waterfall and per-band energy decay curves (EDC) |
+
+### 9.3 Visualizations
+
+* **3D waterfall.** When the settings change (debounced to 300 ms), a background thread renders **an impulse response of the current settings** with an offline copy of the engine. The length is min(RT60max × 1.2, 12 s). It computes an STFT (2048 points, hop 512) and draws a time × frequency × level surface in isometric projection with hidden-line fill, in monochrome with a navy highlight on the current band. Rotation and zoom use the mouse. Because the render is offline, the audio thread does no extra work.
+* **EDC per band.** Schroeder backward integration (Schroeder 1965) on the same impulse response, filtered into the 8 bands. The **measured T20/T30** is shown next to the target, so the user can verify the decay.
+* **Plan view rays** and **meters** (peak plus RMS, input and output, per channel). Data comes from the audio thread through `ISender` queues.
+
+### 9.4 Undo/redo and A/B
+
+* **Undo/redo.** A snapshot stack (50 entries) of all parameter values. A snapshot is taken at the end of each UI gesture (`EndInformHostOfParamChange`) and on each preset load. Ctrl+Z and Ctrl+Y are bound when the UI has focus.
+* **A/B.** Two complete states. *Copy A→B* is available. The active slot is stored in the plugin state.
+
+---
+
+## 10. Presets (`presets/*.json`)
+
+* **Spaces:** Small Room, Room, Studio Live Room, Chamber, Stage, Small Hall, Concert Hall, Church, Basilica, Cathedral.
+* **Each space comes in three variants:** *Neutral*, *Warm* (more HF absorption, slightly longer LF decay), and *Bright* (less HF absorption, low-cut on the wet signal). That gives 30 factory presets.
+* The format is JSON with a schema version. Presets are readable, diffable and contributable. They are compiled into the binary as resources. User presets are saved to `%APPDATA%\VibeOrgan\VibeReverb\Presets`.
+* The plugin state (the host chunk) contains all parameters, the A/B slot and the window size, serialized as versioned JSON.
+
+---
+
+## 11. Performance and CPU budget
+
+* Processing is in **float32**, block based, with no oversampling and with **denormals flushed** (FTZ/DAZ on the audio thread).
+* FDN lines are processed in **groups of 4 or 8 with SSE/AVX2**, which needs no special intrinsics library: arrays are laid out as structures of arrays (SoA), and MSVC auto-vectorizes or uses `<immintrin.h>`. The Householder product costs O(N). The attenuation EQ costs 8 biquads × N, the dominant cost.
+* **Sample-rate independence.** All times are in seconds and converted on `OnReset()`. Filters are designed with prewarping. Buffers are sized for 192 kHz at maximum size, allocated once in `OnReset()`.
+
+Indicative budget, to be verified by the M7 benchmark (one modern core, 48 kHz, stereo, 64-sample blocks):
+
+| Setting | Target CPU |
+|---|---|
+| FDN 8, early reflections, 2 EQ bands | < 1 % |
+| FDN 16 (default), stereo array, 6 EQ bands | < 2 % |
+| FDN 32, 7.1 output, 12+12 EQ bands | < 6 % |
+| Each doubling of sample rate | ~2× |
+
+The **Engine tab shows the measured DSP time** per block, so the user can pick an order that fits their machine.
+
+---
+
+## 12. Testing
+
+The test framework is **doctest** (single header, MIT) in `tests/`, run by CTest and on every build in CI (GitHub Actions, Windows runner, from M1).
+
+| Test | Check |
+|---|---|
+| FDN losslessness | With all T60 values set to ∞, the energy of a long run stays constant within float tolerance |
+| Stability | With random parameters, the output never grows (energy check), has no NaN/Inf and no denormals |
+| **RT60 accuracy** | Render the IR, apply Schroeder integration per band and measure T30. It must be within **±10 % of the target** in each of the 8 bands, at 44.1, 48 and 96 kHz, for N = 8 and 16 |
+| Graphic EQ design | The magnitude error of the 8-band attenuation filter is < 1 dB at the band centres |
+| Image sources | Delays and gains for a shoebox match the analytic formula; visibility is correct on a cross-shaped polygon |
+| Sabine/Eyring | Known textbook cases (rectangular room, uniform α) |
+| Polar patterns and arrays | Capsule gains and delays for known angles |
+| Head model | ITD follows the Woodworth curve; head-shadow filter gain at 0°/90°/180° |
+| EQ | The magnitude response of each type matches RBJ references; solo routing |
+| Click test | Sweep each parameter quickly during a sine input; the maximum sample-to-sample derivative stays below a threshold |
+| Sample-rate invariance | IR features (T60, pre-delay, first reflection) agree across sample rates |
+| State | Save, load and round-trip; old-version presets still load |
+| Performance | A benchmark target reports ns/sample per configuration (informational, not pass/fail) |
+
+The offline renderer `vibereverb-render.exe` processes a WAV with a preset and writes the IR or the processed file, for listening tests and regression comparisons.
+
+---
+
+## 13. Patents and freedom to operate
+
+> **This is not legal advice.** It is a technical record of the methods chosen and the reasons. Patent status was checked only superficially, and claim interpretation can be disputed. Before any commercial distribution, a freedom-to-operate search by a patent attorney is recommended. Items marked **⚠ To verify** have not been checked against patent databases.
+
+### 13.1 Methods used, and their basis
+
+| Method | Origin | Basis for use |
+|---|---|---|
+| Comb and all-pass reverberators | Schroeder, 1961–62 | Published more than 60 years ago. Any patents expired long ago |
+| Orthogonal feedback matrix / FDN | Gerzon 1971–72; Stautner & Puckette 1982; Jot & Chaigne 1991 | Published decades ago. Any patents from that period (20-year term) have expired. **⚠ To verify:** exact numbers and expiry of Jot / France Télécom filings from the early 1990s |
+| Householder feedback matrix | Householder 1958 (mathematics); Jot 1992 (FDN use) | A mathematical construct that was published long ago |
+| Frequency-dependent decay by attenuation filters in each line | Jot & Chaigne 1991 | Same as above |
+| Graphic-EQ attenuation filters (least-squares interaction matrix) | Välimäki & Liski 2017; Prawda, Schlecht & Välimäki 2019 | Published as academic papers. **⚠ To verify:** whether any patent was filed. Fallback: a simpler proportional design (independent shelving and peaking per band) with a small loss of accuracy |
+| Delay-line modulation | Lexicon / Griesinger, 1980s | The 1980s patents have expired. The implementation is a generic LFO with interpolated reads. **⚠ To verify:** whether any specific modulation scheme from the 2000s (random walk with specific statistics) is still protected; we use only a sine LFO and a filtered-noise LFO |
+| Image-source method | Allen & Berry 1979; Borish 1984 | Published more than 40 years ago |
+| Sabine and Eyring formulas, ISO 9613-1 air absorption | 1900, 1930, 1993 | Scientific formulas and a published standard |
+| Schroeder backward integration (EDC) | Schroeder 1965 | Published long ago |
+| RBJ biquad cookbook | Bristow-Johnson, 1990s | Freely published formulas |
+| Microphone patterns and arrays (A/B, XY, ORTF, NOS, Blumlein, Decca tree) | Blumlein 1931; ORTF 1960s; Decca 1950s | Recording techniques that are many decades old. Their simulation uses textbook geometry |
+| Woodworth ITD | Woodworth 1938 | Published long ago |
+| Spherical head-shadow filter (one-pole/one-zero) | Rayleigh (rigid sphere); Brown & Duda 1998 | The 1998 paper is prior art for anything it discloses. See 13.2 for the related patents and how we stay clear of them |
+
+### 13.2 Known active patents to stay clear of
+
+| Patent | Holder | Approximate expiry | What it claims (summary) | How VibeReverb avoids it |
+|---|---|---|---|---|
+| **US 10,142,761** "Structural modeling of the head related impulse response" | Dolby | ~2035 | HRIR built from four components: spherical head, **pinna model with front/back asymmetry (tilt factor and difference filters)**, torso, **near-field**, convolved together | No pinna model and no near-field component. Only the spherical head and an optional torso echo |
+| **US 11,751,000** "Method of modeling the acoustic effects of the human head" | Google (ex-Dysonics) | ~2040 | Head modelled by **ray tracing over half-plane sections** (rectangle or trapezoid plus semicircle), with **aspect-ratio** control, a far-field shadowing filter and **near-field compensation** | Spherical head only: no ray-traced cross-sections, no aspect ratio, no near-field compensation |
+
+The claim summaries above were read from Google Patents in December 2026. The expiry dates are Google's estimates. **⚠ To verify** by a professional before distribution.
+
+### 13.3 Areas deliberately avoided in v1
+
+These are active areas with patents that have not been checked. They are kept out of v1 to stay safe:
+
+* Velvet-noise and sparse-noise reverberators and their decorrelators. **⚠ To verify.**
+* Directional / spatial FDNs coupled to Ambisonics or object-based rendering (MPEG-H and similar renderers).
+* Personalized or measured HRTF methods, pinna modelling and HRTF interpolation.
+* Machine-learning parameter estimation from recordings.
+* Any "blind" RT60 estimation of the input signal.
+
+Every new DSP method added after v1 must get an entry in `docs/PATENTS.md` before it is merged.
+
+---
+
+## 14. Milestones
+
+Each milestone ends with a tagged build, passing tests and a short demo.
+
+| # | Milestone | Content | Done when |
+|---|---|---|---|
+| **M0** | Skeleton | CMake + iPlug2 project, VST3 + CLAP + APP, pass-through, empty tabbed UI with theme, CI | The plugin loads in a DAW and a CLAP host and resizes from 800×600 |
+| **M1** | FDN core | Delay lines, Householder (plain/nested), 8-band attenuation EQ, manual RT60, modulation, diffusers, stereo output | RT60 tests pass; CPU benchmark run |
+| **M2** | Room and early reflections | Shoebox geometry, materials, Eyring/Sabine, air absorption, image sources, reflection classes, decay modes | IR tests; early and late tails blend with no audible seam |
+| **M3** | Mics and stereo arrays | Listener/source positions, patterns, A/B, XY, ORTF, NOS, Blumlein, Decca, M/S, coherence shaping, width | Correct capsule tests; listening review |
+| **M4** | EQs and smoothing | Dry/Wet EQ, solo, all smoothing and crossfades, full parameter set, state save/load | Click tests pass |
+| **M5** | UI | Plan view, Decay, Microphones, EQ graph, meters, presets, undo/redo, A/B | Full workflow possible from the UI |
+| **M6** | Surround and binaural | 5.1/7.1 surround tree, LFE, fold-down, head model | Format tests; listening review |
+| **M7** | Shapes and visualization | Polygon and church templates with visibility, 3D waterfall, EDC display, optimization | Performance targets of §11 met |
+| **M8** | Release 1.0 | 30 presets, documentation, installer (Inno Setup), `PATENTS.md` complete | Tagged v1.0.0 release on GitHub |
+
+---
+
+## 15. Open questions for review
+
+1. **Default window size**: 1000×700 (with an 800×600 minimum). Is that fine?
+2. **EQ slots**: 12 per EQ. Enough?
+3. **FDN orders**: offer {4, 8, 12, 16, 24, 32}, default 16?
+4. **Default for N ≥ 16**: *Nested Householder*, with plain Householder still selectable. OK?
+5. **Wet path without direct sound** by default, with the *Include direct path* option. OK?
+6. **iPlug2 as a local copy** (git-ignored, revision recorded), or a **git submodule** from upstream?
+7. **Standalone APP** target for debugging: keep it in releases or only in development builds?
+
+---
+
+## References
+
+* M. R. Schroeder, "Natural sounding artificial reverberation", JAES, 1962.
+* M. A. Gerzon, "Synthetic stereo reverberation", Studio Sound, 1971–72.
+* J. Stautner & M. Puckette, "Designing multi-channel reverberators", CMJ, 1982.
+* J.-M. Jot & A. Chaigne, "Digital delay networks for designing artificial reverberators", AES 90th Convention, 1991.
+* J. B. Allen & D. A. Berry, "Image method for efficiently simulating small-room acoustics", JASA, 1979.
+* J. Borish, "Extension of the image model to arbitrary polyhedra", JASA, 1984.
+* V. Välimäki & J. Liski, "Accurate cascade graphic equalizer", IEEE SPL, 2017.
+* K. Prawda, V. Välimäki & S. J. Schlecht, "Improved reverberation time control for feedback delay networks", DAFx, 2019.
+* M. R. Schroeder, "New method of measuring reverberation time", JASA, 1965.
+* R. S. Woodworth, *Experimental Psychology*, 1938.
+* C. P. Brown & R. O. Duda, "A structural model for binaural sound synthesis", IEEE TSAP, 1998.
+* ISO 9613-1:1993, attenuation of sound during propagation outdoors (atmospheric absorption).
+* R. Bristow-Johnson, "Cookbook formulae for audio EQ biquad filter coefficients".
+* J. O. Smith III, *Physical Audio Signal Processing*, CCRMA (online book).

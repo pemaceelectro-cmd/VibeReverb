@@ -1,0 +1,34 @@
+# Local dependencies (iPlug2 copy with VST3/CLAP SDKs, other local libs)
+/dependencies/
+
+# Build output
+/build/
+/out/
+[Bb]in/
+[Oo]bj/
+*.vst3/
+*.clap
+*.pdb
+*.ilk
+*.obj
+*.lib
+*.exp
+*.exe
+*.dll
+
+# Visual Studio / CMake
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+
+# OS / editors
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
