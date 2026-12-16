@@ -322,8 +322,28 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     page.push_back(place(new ITextControl(IRECT(), "Drag a point: decay time.  Ctrl+drag: frequency.  Shift: fine.  Double-click: reset.",
                                           th::Value(EAlign::Far).WithFGColor(th::kTextSecondary), COLOR_TRANSPARENT),
                          [toolbar](const IRECT& b) { return toolbar(b).GetReducedFromLeft(312.f); }));
+    // The curve editor, then a table with the exact values of each band (typed or dragged).
+    static constexpr float kTableH = 2.f * 26.f + 6.f;
     page.push_back(place(new DecayGraph(IRECT(), vr::kBandFreqFirst, vr::kRt60First, vr::dsp::kNumDecayBands),
-                         [content](const IRECT& b) { return content(b).GetReducedFromTop(32.f + th::kGrid); }));
+                         [content](const IRECT& b) {
+                           return content(b).GetReducedFromTop(32.f + th::kGrid).GetReducedFromBottom(kTableH + th::kGrid);
+                         }));
+    auto tableRow = [content](const IRECT& b, int row) {
+      return content(b).GetFromBottom(kTableH).GetFromTop(26.f).GetVShifted(row * 32.f);
+    };
+    static const char* rowNames[] = { "Freq (Hz)", "RT60 (s)" };
+    for (int row = 0; row < 2; row++)
+    {
+      page.push_back(place(new ITextControl(IRECT(), rowNames[row], th::Label(EAlign::Near), COLOR_TRANSPARENT),
+                           [tableRow, row](const IRECT& b) { return tableRow(b, row).GetFromLeft(72.f); }));
+      for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+      {
+        const int param = (row == 0 ? vr::kBandFreqFirst : vr::kRt60First) + k;
+        page.push_back(place(new ValueField(IRECT(), param), [tableRow, row, k](const IRECT& b) {
+          return tableRow(b, row).GetReducedFromLeft(76.f).SubRectHorizontal(vr::dsp::kNumDecayBands, k).GetHPadded(-2.f);
+        }));
+      }
+    }
   }
 
   // Engine page: network structure on the left, diffusion and modulation knobs, CPU load.

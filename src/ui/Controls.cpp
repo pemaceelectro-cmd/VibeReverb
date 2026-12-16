@@ -37,7 +37,8 @@ void Knob::OnInit()
 
     // Tooltip: full name and range, e.g. "Pre-delay: 0 to 500 ms".
     WDL_String tip;
-    tip.SetFormatted(128, "%s: %g to %g %s", pParam->GetName(), pParam->GetMin(), pParam->GetMax(), pParam->GetLabel());
+    tip.SetFormatted(192, "%s: %g to %g %s. Click the value to type it; double-click the knob to reset.",
+                     pParam->GetName(), pParam->GetMin(), pParam->GetMax(), pParam->GetLabel());
     SetTooltip(tip.Get());
   }
 }
@@ -84,6 +85,18 @@ void Knob::Draw(IGraphics& g)
       str.Append(pParam->GetLabel());
     }
   }
+  // The value sits in a field that shows it can be typed into.
+  const float textW = std::max(48.f, std::min(mValueRect.W(), 8.f * static_cast<float>(str.GetLength()) + 16.f));
+  const IRECT field = mValueRect.GetCentredInside(textW, mValueRect.H());
+  if (mOverValue)
+  {
+    g.FillRoundRect(th::kHover, field, 3.f);
+    g.DrawRoundRect(th::kAccent, field, 3.f);
+  }
+  else
+  {
+    g.DrawRoundRect(th::kLine, field, 3.f);
+  }
   g.DrawText(th::Value(), str.Get(), mValueRect);
 }
 
@@ -95,6 +108,107 @@ void Knob::OnMouseDown(float x, float y, const IMouseMod& mod)
     return;
   }
   IKnobControlBase::OnMouseDown(x, y, mod);
+}
+
+void Knob::OnMouseOver(float x, float y, const IMouseMod& mod)
+{
+  const bool over = mValueRect.Contains(x, y);
+  if (over != mOverValue)
+  {
+    mOverValue = over;
+    SetDirty(false);
+  }
+  IKnobControlBase::OnMouseOver(x, y, mod);
+}
+
+void Knob::OnMouseOut()
+{
+  mOverValue = false;
+  IKnobControlBase::OnMouseOut();
+}
+
+// ---------------------------------------------------------------------------
+// ValueField
+// ---------------------------------------------------------------------------
+
+ValueField::ValueField(const IRECT& bounds, int paramIdx, bool showUnit)
+: IControl(bounds, paramIdx)
+, mShowUnit(showUnit)
+{
+}
+
+void ValueField::OnInit()
+{
+  if (const IParam* pParam = GetParam())
+  {
+    WDL_String tip;
+    tip.SetFormatted(192, "%s: %g to %g %s. Click to type, drag up or down, Ctrl+click to reset.",
+                     pParam->GetName(), pParam->GetMin(), pParam->GetMax(), pParam->GetLabel());
+    SetTooltip(tip.Get());
+  }
+}
+
+void ValueField::Draw(IGraphics& g)
+{
+  if (mMouseIsOver)
+    g.FillRoundRect(th::kHover, mRECT, 3.f);
+  g.DrawRoundRect(mMouseIsOver ? th::kAccent : th::kLine, mRECT, 3.f);
+  WDL_String str;
+  if (const IParam* pParam = GetParam())
+  {
+    pParam->GetDisplay(str);
+    if (mShowUnit && pParam->GetLabel()[0] != '\0')
+    {
+      str.Append(" ");
+      str.Append(pParam->GetLabel());
+    }
+  }
+  g.DrawText(th::Value(), str.Get(), mRECT);
+}
+
+void ValueField::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  mDragged = false;
+  mGesture = false;
+  if (mod.C)
+  {
+    mDragged = true; // no text entry on release
+    GetDelegate()->BeginInformHostOfParamChangeFromUI(GetParamIdx());
+    SetValueToDefault();
+    GetDelegate()->EndInformHostOfParamChangeFromUI(GetParamIdx());
+  }
+}
+
+void ValueField::OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod& mod)
+{
+  if (!GetParam())
+    return;
+  if (!mGesture)
+  {
+    GetDelegate()->BeginInformHostOfParamChangeFromUI(GetParamIdx());
+    mGesture = true;
+  }
+  mDragged = true;
+  const double gearing = mod.S ? 1000. : 200.; // pixels for the whole range
+  SetValue(std::clamp(GetValue() - dY / gearing, 0., 1.));
+  SetDirty(true);
+}
+
+void ValueField::OnMouseUp(float x, float y, const IMouseMod& mod)
+{
+  if (mGesture)
+    GetDelegate()->EndInformHostOfParamChangeFromUI(GetParamIdx());
+  mGesture = false;
+  if (!mDragged && mRECT.Contains(x, y))
+    PromptUserInput(mRECT);
+}
+
+void ValueField::OnMouseWheel(float x, float y, const IMouseMod& mod, float d)
+{
+  GetDelegate()->BeginInformHostOfParamChangeFromUI(GetParamIdx());
+  SetValue(std::clamp(GetValue() + d * (mod.S ? 0.001 : 0.01), 0., 1.));
+  SetDirty(true);
+  GetDelegate()->EndInformHostOfParamChangeFromUI(GetParamIdx());
 }
 
 // ---------------------------------------------------------------------------

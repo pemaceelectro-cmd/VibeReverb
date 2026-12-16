@@ -41,6 +41,8 @@ public:
   void OnInit() override;
   void OnResize() override;
   void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+  void OnMouseOver(float x, float y, const IMouseMod& mod) override;
+  void OnMouseOut() override;
 
 protected:
   IRECT GetKnobDragBounds() override { return mRingRect; }
@@ -50,6 +52,33 @@ private:
   IRECT mLabelRect;
   IRECT mRingRect;
   IRECT mValueRect;
+  bool mOverValue = false;
+};
+
+/**
+ * A parameter value in a small box, for tables of values.
+ *   click            -> type a value with the keyboard
+ *   vertical drag    -> change it (Shift: fine)
+ *   mouse wheel      -> small steps
+ *   Ctrl + click     -> default value
+ * If `showUnit` is set, the parameter's unit follows the number.
+ */
+class ValueField final : public IControl
+{
+public:
+  ValueField(const IRECT& bounds, int paramIdx, bool showUnit = false);
+
+  void Draw(IGraphics& g) override;
+  void OnInit() override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+  void OnMouseUp(float x, float y, const IMouseMod& mod) override;
+  void OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod& mod) override;
+  void OnMouseWheel(float x, float y, const IMouseMod& mod, float d) override;
+
+private:
+  bool mShowUnit;
+  bool mDragged = false;
+  bool mGesture = false;
 };
 
 /** Text tabs with a navy underline under the selected tab. */
