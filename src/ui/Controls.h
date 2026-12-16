@@ -1,0 +1,128 @@
+// VibeReverb - custom IGraphics controls.
+//
+// One style for each kind of control, used everywhere (docs/ARCHITECTURE.md, 9.1b):
+// flat knobs with label, value and unit; a text tab bar; a zoom menu; page panels.
+#pragma once
+
+#include "IControl.h"
+
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace vr::ui {
+
+using namespace iplug;
+using namespace iplug::igraphics;
+
+/** Fills its bounds with a colour. Used for 1 px separators and plain areas. */
+class Fill final : public IControl
+{
+public:
+  Fill(const IRECT& bounds, const IColor& color)
+  : IControl(bounds), mColor(color) { mIgnoreMouse = true; }
+
+  void Draw(IGraphics& g) override { g.FillRect(mColor, mRECT); }
+
+private:
+  IColor mColor;
+};
+
+/**
+ * Flat knob: label above, a grey ring with a navy value arc, value and unit below.
+ * Drag to change (Shift or Ctrl for fine), double-click to reset, click the value to type it.
+ */
+class Knob final : public IKnobControlBase
+{
+public:
+  Knob(const IRECT& bounds, int paramIdx, const char* label = nullptr);
+
+  void Draw(IGraphics& g) override;
+  void OnInit() override;
+  void OnResize() override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+
+protected:
+  IRECT GetKnobDragBounds() override { return mRingRect; }
+
+private:
+  WDL_String mLabel;
+  IRECT mLabelRect;
+  IRECT mRingRect;
+  IRECT mValueRect;
+};
+
+/** Text tabs with a navy underline under the selected tab. */
+class TabBar final : public IControl
+{
+public:
+  TabBar(const IRECT& bounds, std::vector<std::string> names, std::function<void(int)> onSelect);
+
+  void Draw(IGraphics& g) override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+  void OnMouseOver(float x, float y, const IMouseMod& mod) override;
+  void OnMouseOut() override;
+
+  void SetSelected(int index);
+  int GetSelected() const { return mSelected; }
+
+private:
+  IRECT GetTabRect(IGraphics& g, int index) const;
+  int HitTest(float x, float y) const;
+
+  std::vector<std::string> mNames;
+  std::vector<IRECT> mTabRects; // computed during Draw from the text widths
+  std::function<void(int)> mOnSelect;
+  int mSelected = 0;
+  int mHover = -1;
+};
+
+/** "Zoom 100 %" button that opens a menu of zoom levels. */
+class ZoomMenu final : public IControl
+{
+public:
+  ZoomMenu(const IRECT& bounds, std::function<float()> getZoom, std::function<void(float)> setZoom);
+
+  void Draw(IGraphics& g) override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+  void OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx) override;
+
+  static const std::vector<float>& Levels();
+
+private:
+  std::function<float()> mGetZoom;
+  std::function<void(float)> mSetZoom;
+  IPopupMenu mMenu;
+};
+
+/** Small outlined text button that toggles between two labels. */
+class TextToggle final : public IControl
+{
+public:
+  TextToggle(const IRECT& bounds, const char* offLabel, const char* onLabel, std::function<void(bool)> onChange, bool initialState = false);
+
+  void Draw(IGraphics& g) override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+
+private:
+  std::string mOffLabel;
+  std::string mOnLabel;
+  std::function<void(bool)> mOnChange;
+  bool mState;
+};
+
+/** Placeholder panel for a tab whose content arrives in a later milestone. */
+class PagePlaceholder final : public IControl
+{
+public:
+  PagePlaceholder(const IRECT& bounds, const char* title, const char* description, const char* milestone);
+
+  void Draw(IGraphics& g) override;
+
+private:
+  std::string mTitle;
+  std::string mDescription;
+  std::string mMilestone;
+};
+
+} // namespace vr::ui

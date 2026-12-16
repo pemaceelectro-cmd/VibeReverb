@@ -1,0 +1,312 @@
+// VibeReverb - custom IGraphics controls (see Controls.h).
+#include "ui/Controls.h"
+#include "ui/Theme.h"
+
+#include "IGraphics.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace vr::ui {
+
+namespace th = vr::theme;
+
+// ---------------------------------------------------------------------------
+// Knob
+// ---------------------------------------------------------------------------
+
+// The arc covers 270 degrees; IGraphics measures angles clockwise from 12 o'clock.
+static constexpr float kArcStart = -135.f;
+static constexpr float kArcEnd = 135.f;
+
+Knob::Knob(const IRECT& bounds, int paramIdx, const char* label)
+: IKnobControlBase(bounds, paramIdx)
+{
+  if (label)
+    mLabel.Set(label);
+}
+
+void Knob::OnInit()
+{
+  if (const IParam* pParam = GetParam())
+  {
+    if (!mLabel.GetLength())
+      mLabel.Set(pParam->GetName());
+
+    // Tooltip: full name and range, e.g. "Pre-delay: 0 to 500 ms".
+    WDL_String tip;
+    tip.SetFormatted(128, "%s: %g to %g %s", pParam->GetName(), pParam->GetMin(), pParam->GetMax(), pParam->GetLabel());
+    SetTooltip(tip.Get());
+  }
+}
+
+void Knob::OnResize()
+{
+  // Label row, ring, value row. The ring keeps a square aspect ratio.
+  const float rowH = 2.f * th::kGrid;
+  mLabelRect = mRECT.GetFromTop(rowH);
+  mValueRect = mRECT.GetFromBottom(rowH);
+  const IRECT ringArea = mRECT.GetReducedFromTop(rowH + 4.f).GetReducedFromBottom(rowH + 4.f);
+  const float d = std::min(ringArea.W(), ringArea.H());
+  mRingRect = ringArea.GetCentredInside(d, d);
+  SetTargetRECT(mRingRect.Union(mValueRect));
+  SetDirty(false);
+}
+
+void Knob::Draw(IGraphics& g)
+{
+  // Label
+  g.DrawText(th::Label(), mLabel.Get(), mLabelRect);
+
+  // Ring: grey track, navy value arc and a short pointer.
+  const float cx = mRingRect.MW();
+  const float cy = mRingRect.MH();
+  const float r = mRingRect.W() * 0.5f - 3.f;
+  const float valueAngle = kArcStart + static_cast<float>(GetValue()) * (kArcEnd - kArcStart);
+
+  if (mMouseIsOver)
+    g.FillCircle(th::kHover, cx, cy, r - 6.f);
+
+  g.DrawArc(th::kLine, cx, cy, r, kArcStart, kArcEnd, nullptr, 3.f);
+  g.DrawArc(th::kAccent, cx, cy, r, kArcStart, valueAngle, nullptr, 3.f);
+  g.DrawRadialLine(th::kAccent, cx, cy, valueAngle, r * 0.35f, r * 0.75f, nullptr, 2.f);
+
+  // Value and unit
+  WDL_String str;
+  if (const IParam* pParam = GetParam())
+  {
+    pParam->GetDisplay(str);
+    if (pParam->GetLabel()[0] != '\0' && std::strcmp(str.Get(), "-inf") != 0)
+    {
+      str.Append(" ");
+      str.Append(pParam->GetLabel());
+    }
+  }
+  g.DrawText(th::Value(), str.Get(), mValueRect);
+}
+
+void Knob::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  if (mValueRect.Contains(x, y) && !mod.R)
+  {
+    PromptUserInput(mValueRect);
+    return;
+  }
+  IKnobControlBase::OnMouseDown(x, y, mod);
+}
+
+// ---------------------------------------------------------------------------
+// TabBar
+// ---------------------------------------------------------------------------
+
+TabBar::TabBar(const IRECT& bounds, std::vector<std::string> names, std::function<void(int)> onSelect)
+: IControl(bounds)
+, mNames(std::move(names))
+, mOnSelect(std::move(onSelect))
+{
+  mTabRects.resize(mNames.size());
+}
+
+IRECT TabBar::GetTabRect(IGraphics& g, int index) const
+{
+  // Tabs are laid out left to right, each as wide as its text plus 2 x 16 px padding.
+  float x = mRECT.L;
+  for (int i = 0; i <= index; i++)
+  {
+    IRECT textBounds;
+    g.MeasureText(th::Body(), mNames[i].c_str(), textBounds);
+    const float w = textBounds.W() + 4.f * th::kGrid;
+    if (i == index)
+      return IRECT(x, mRECT.T, x + w, mRECT.B);
+    x += w;
+  }
+  return IRECT();
+}
+
+void TabBar::Draw(IGraphics& g)
+{
+  for (int i = 0; i < static_cast<int>(mNames.size()); i++)
+  {
+    const IRECT r = GetTabRect(g, i);
+    mTabRects[i] = r;
+    const bool selected = (i == mSelected);
+
+    if (i == mHover && !selected)
+      g.FillRect(th::kHover, r.GetReducedFromBottom(2.f));
+
+    IText text = selected ? th::Body(EAlign::Center).WithFont(th::kFontBold).WithFGColor(th::kAccent)
+                          : th::Body(EAlign::Center).WithFGColor(th::kTextSecondary);
+    g.DrawText(text, mNames[i].c_str(), r);
+
+    if (selected)
+      g.FillRect(th::kAccent, r.GetFromBottom(2.f).GetHPadded(-th::kGrid));
+  }
+}
+
+int TabBar::HitTest(float x, float y) const
+{
+  for (int i = 0; i < static_cast<int>(mTabRects.size()); i++)
+    if (mTabRects[i].Contains(x, y))
+      return i;
+  return -1;
+}
+
+void TabBar::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  const int i = HitTest(x, y);
+  if (i >= 0 && i != mSelected)
+  {
+    SetSelected(i);
+    if (mOnSelect)
+      mOnSelect(i);
+  }
+}
+
+void TabBar::OnMouseOver(float x, float y, const IMouseMod& mod)
+{
+  const int i = HitTest(x, y);
+  if (i != mHover)
+  {
+    mHover = i;
+    SetDirty(false);
+  }
+}
+
+void TabBar::OnMouseOut()
+{
+  mHover = -1;
+  SetDirty(false);
+}
+
+void TabBar::SetSelected(int index)
+{
+  mSelected = index;
+  SetDirty(false);
+}
+
+// ---------------------------------------------------------------------------
+// ZoomMenu
+// ---------------------------------------------------------------------------
+
+const std::vector<float>& ZoomMenu::Levels()
+{
+  static const std::vector<float> levels { 0.5f, 0.63f, 0.75f, 0.88f, 1.f, 1.25f, 1.5f, 2.f };
+  return levels;
+}
+
+ZoomMenu::ZoomMenu(const IRECT& bounds, std::function<float()> getZoom, std::function<void(float)> setZoom)
+: IControl(bounds)
+, mGetZoom(std::move(getZoom))
+, mSetZoom(std::move(setZoom))
+{
+  SetTooltip("Zoom the whole interface (fits small windows)");
+}
+
+void ZoomMenu::Draw(IGraphics& g)
+{
+  if (mMouseIsOver)
+    g.FillRoundRect(th::kHover, mRECT, 4.f);
+  g.DrawRoundRect(th::kLine, mRECT, 4.f);
+
+  char str[32];
+  std::snprintf(str, sizeof(str), "Zoom %d %%", static_cast<int>(mGetZoom() * 100.f + 0.5f));
+  g.DrawText(th::Value(), str, mRECT.GetReducedFromRight(14.f));
+
+  // Small "v" arrow on the right
+  const float ax = mRECT.R - 12.f;
+  const float ay = mRECT.MH();
+  g.DrawLine(th::kTextSecondary, ax - 3.f, ay - 2.f, ax, ay + 2.f, nullptr, 1.5f);
+  g.DrawLine(th::kTextSecondary, ax, ay + 2.f, ax + 3.f, ay - 2.f, nullptr, 1.5f);
+}
+
+void ZoomMenu::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  mMenu.Clear();
+  const float current = mGetZoom();
+  int checked = -1;
+  for (size_t i = 0; i < Levels().size(); i++)
+  {
+    char str[16];
+    std::snprintf(str, sizeof(str), "%d %%", static_cast<int>(Levels()[i] * 100.f + 0.5f));
+    mMenu.AddItem(str);
+    if (std::abs(Levels()[i] - current) < 0.01f)
+      checked = static_cast<int>(i);
+  }
+  if (checked >= 0)
+    mMenu.CheckItemAlone(checked);
+  GetUI()->CreatePopupMenu(*this, mMenu, mRECT);
+}
+
+void ZoomMenu::OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx)
+{
+  if (!pSelectedMenu)
+    return;
+  const int idx = pSelectedMenu->GetChosenItemIdx();
+  if (idx >= 0 && idx < static_cast<int>(Levels().size()))
+    mSetZoom(Levels()[idx]);
+}
+
+// ---------------------------------------------------------------------------
+// TextToggle
+// ---------------------------------------------------------------------------
+
+TextToggle::TextToggle(const IRECT& bounds, const char* offLabel, const char* onLabel, std::function<void(bool)> onChange, bool initialState)
+: IControl(bounds)
+, mOffLabel(offLabel)
+, mOnLabel(onLabel)
+, mOnChange(std::move(onChange))
+, mState(initialState)
+{
+}
+
+void TextToggle::Draw(IGraphics& g)
+{
+  if (mState)
+    g.FillRoundRect(th::kAccentSoft, mRECT, 4.f);
+  else if (mMouseIsOver)
+    g.FillRoundRect(th::kHover, mRECT, 4.f);
+  g.DrawRoundRect(mState ? th::kAccent : th::kLine, mRECT, 4.f);
+  const IText text = th::Value().WithFGColor(mState ? th::kAccent : th::kText);
+  g.DrawText(text, (mState ? mOnLabel : mOffLabel).c_str(), mRECT);
+}
+
+void TextToggle::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  mState = !mState;
+  if (mOnChange)
+    mOnChange(mState);
+  SetDirty(false);
+}
+
+// ---------------------------------------------------------------------------
+// PagePlaceholder
+// ---------------------------------------------------------------------------
+
+PagePlaceholder::PagePlaceholder(const IRECT& bounds, const char* title, const char* description, const char* milestone)
+: IControl(bounds)
+, mTitle(title)
+, mDescription(description)
+, mMilestone(milestone)
+{
+  mIgnoreMouse = true;
+}
+
+void PagePlaceholder::Draw(IGraphics& g)
+{
+  g.FillRoundRect(th::kPanel, mRECT, 6.f);
+  g.DrawRoundRect(th::kLine, mRECT, 6.f);
+
+  const IRECT inner = mRECT.GetPadded(-3.f * th::kGrid);
+  const IRECT titleRect = inner.GetFromTop(3.f * th::kGrid);
+  g.DrawText(th::Title(), mTitle.c_str(), titleRect);
+
+  const IRECT descRect = titleRect.GetVShifted(3.f * th::kGrid);
+  g.DrawText(th::Body().WithFGColor(th::kTextSecondary), mDescription.c_str(), descRect);
+
+  const IRECT msRect = descRect.GetVShifted(3.f * th::kGrid);
+  g.DrawText(th::Value(EAlign::Near).WithFGColor(th::kAccent), mMilestone.c_str(), msRect);
+}
+
+} // namespace vr::ui

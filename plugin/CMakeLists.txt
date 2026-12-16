@@ -1,0 +1,25 @@
+# VibeReverb plug-in targets: VibeReverb-app (standalone, for debugging),
+# VibeReverb-vst3 and VibeReverb-clap. Output goes to <build>/out.
+
+set(VR_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+
+iplug_add_plugin(VibeReverb
+  SOURCES
+    VibeReverb.cpp
+    VibeReverb.h
+    config.h
+    resources/resource.h
+    ${VR_SRC_DIR}/state/Parameters.cpp
+    ${VR_SRC_DIR}/state/Parameters.h
+    ${VR_SRC_DIR}/dsp/Smoother.h
+    ${VR_SRC_DIR}/ui/Theme.h
+    ${VR_SRC_DIR}/ui/Controls.h
+    ${VR_SRC_DIR}/ui/Controls.cpp
+  RESOURCES
+    resources/fonts/Roboto-Regular.ttf
+    resources/fonts/Roboto-Bold.ttf
+  FORMATS APP VST3 CLAP
+)
+
+# Engine and UI sources live in src/ (see docs/ARCHITECTURE.md, section 2).
+target_include_directories(_VibeReverb-base INTERFACE "${VR_SRC_DIR}")
