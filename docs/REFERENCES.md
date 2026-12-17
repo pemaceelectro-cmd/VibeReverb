@@ -89,53 +89,55 @@ Some sources were not consulted in full but are cited for the method they introd
 | Chamber hall | Wigmore Hall, London: 22.9 × 12.3 m, 2,870 m³, about 1.5 s occupied | Arup, Proceedings of the Institute of Acoustics, 2006 |
 | Hall | Musikverein, Vienna: 48.9 × 19.1 × 17.75 m, about 2.0 s occupied | Beranek [39]; Gade [40] |
 | Church | Stone church, 3 to 5 s | Surveys of 36 churches; Cistercian abbeys of 7,000 to 15,000 m³ |
-| Cathedral | St John Lateran (120,000 m³, 5.7 s); Murcia (4.5 s at 125 Hz, 2.3 s at 4 kHz) | Martellotta et al. 2016 [41]; Girón et al., Institute of Acoustics [42] |
-| Basilica | Roman papal basilicas, 4 to 7 s empty | Martellotta et al. 2016 [41] |
+| Cathedral | St John Lateran (120,000 m³, 5.7 s); Murcia (4.5 s at 125 Hz, 2.3 s at 4 kHz) | Martellotta 2016 [41]; Girón et al., Institute of Acoustics [42] |
+| Basilica | Roman papal basilicas, 4 to 7 s empty | Martellotta 2016 [41] |
 | Baroque church | Latin cross churches, long decays | Alberdi et al. 2024 [43] |
 | Rotunda | The Pantheon, Rome: 43.3 m diameter, walls and dome of about 21.7 m | Building dimensions (public data); the decay is the room model's, as no ISO 3382 measurement was found |
 
 ## 7. Bibliography
 
-1. J. B. Allen & D. A. Berry, "Image method for efficiently simulating small-room acoustics", *J. Acoust. Soc. Am.* 65(4), 1979.
-2. J. Borish, "Extension of the image model to arbitrary polyhedra", *J. Acoust. Soc. Am.* 75(6), 1984.
+Links: a DOI where the work has one (it leads to the publisher's page), the AES E-Library page for AES papers, or the official page of a standard. "Free copy" links point to a copy published by the author or a university. Books and some old works have no link. Some publisher pages require a subscription.
+
+1. J. B. Allen & D. A. Berry, "Image method for efficiently simulating small-room acoustics", *J. Acoust. Soc. Am.* 65(4), 1979. [doi:10.1121/1.382599](https://doi.org/10.1121/1.382599)
+2. J. Borish, "Extension of the image model to arbitrary polyhedra", *J. Acoust. Soc. Am.* 75(6), 1984. [doi:10.1121/1.390983](https://doi.org/10.1121/1.390983)
 3. W. C. Sabine, *Reverberation*, The American Architect, 1900 (in *Collected Papers on Acoustics*, 1922).
 4. H. Kuttruff, *Room Acoustics*, CRC Press (6th ed., 2016).
-5. C. F. Eyring, "Reverberation time in 'dead' rooms", *J. Acoust. Soc. Am.* 1(2), 1930.
-6. ISO 9613-1:1993, *Acoustics — Attenuation of sound during propagation outdoors — Part 1: Calculation of the absorption of sound by the atmosphere*.
+5. C. F. Eyring, "Reverberation time in 'dead' rooms", *J. Acoust. Soc. Am.* 1(2), 1930. [doi:10.1121/1.1915175](https://doi.org/10.1121/1.1915175)
+6. ISO 9613-1:1993, *Acoustics — Attenuation of sound during propagation outdoors — Part 1: Calculation of the absorption of sound by the atmosphere*. [iso.org](https://www.iso.org/standard/17426.html)
 7. F. A. Everest & K. C. Pohlmann, *Master Handbook of Acoustics*, McGraw-Hill.
 8. M. Long, *Architectural Acoustics*, 2nd ed., Academic Press, 2014.
 9. S. Ramanujan, "Modular equations and approximations to π", *Quarterly Journal of Mathematics* 45, 1914.
 10. M. A. Gerzon, "Synthetic stereo reverberation", *Studio Sound*, 1971–72.
-11. J. Stautner & M. Puckette, "Designing multi-channel reverberators", *Computer Music Journal* 6(1), 1982.
-12. J.-M. Jot & A. Chaigne, "Digital delay networks for designing artificial reverberators", 90th AES Convention, 1991.
-13. A. S. Householder, "Unitary triangularization of a nonsymmetric matrix", *Journal of the ACM* 5(4), 1958.
+11. J. Stautner & M. Puckette, "Designing multi-channel reverberators", *Computer Music Journal* 6(1), 1982. [doi:10.2307/3680358](https://doi.org/10.2307/3680358) · [free copy](https://www.ee.columbia.edu/~dpwe/e4896/papers/StautP82-reverb.pdf)
+12. J.-M. Jot & A. Chaigne, "Digital delay networks for designing artificial reverberators", 90th AES Convention, paper 3030, 1991. [AES E-Library](https://aes2.org/publications/elibrary-page/?id=5663)
+13. A. S. Householder, "Unitary triangularization of a nonsymmetric matrix", *Journal of the ACM* 5(4), 1958. [doi:10.1145/320941.320947](https://doi.org/10.1145/320941.320947)
 14. J.-M. Jot, *Étude et réalisation d'un spatialisateur de sons par modèles physiques et perceptifs*, PhD thesis, Télécom Paris, 1992 (cited for the method).
-15. V. Välimäki & J. Liski, "Accurate cascade graphic equalizer", *IEEE Signal Processing Letters* 24(2), 2017.
-16. K. Prawda, V. Välimäki & S. J. Schlecht, "Improved reverberation time control for feedback delay networks", DAFx, 2019.
-17. M. R. Schroeder, "Natural sounding artificial reverberation", *J. Audio Eng. Soc.* 10(3), 1962.
-18. J. Dattorro, "Effect design, Part 1: Reverberator and other filters", *J. Audio Eng. Soc.* 45(9), 1997.
-19. T. I. Laakso, V. Välimäki, M. Karjalainen & U. K. Laine, "Splitting the unit delay", *IEEE Signal Processing Magazine* 13(1), 1996.
-20. J. L. Walsh, "A closed set of normal orthogonal functions", *American Journal of Mathematics* 45, 1923.
+15. V. Välimäki & J. Liski, "Accurate cascade graphic equalizer", *IEEE Signal Processing Letters* 24(2), 2017. [doi:10.1109/LSP.2016.2645280](https://doi.org/10.1109/LSP.2016.2645280)
+16. K. Prawda, V. Välimäki & S. J. Schlecht, "Improved reverberation time control for feedback delay networks", DAFx 2019, Birmingham, pp. 299–306. [DAFx paper archive](https://dafx.de/paper-archive/details/JbPmKKJc3yrN_fd36-MBoQ)
+17. M. R. Schroeder, "Natural sounding artificial reverberation", *J. Audio Eng. Soc.* 10(3), 1962. [AES E-Library](https://aes2.org/publications/elibrary-page/?id=849) · [free copy](https://hajim.rochester.edu/ece/sites/zduan/teaching/ece472/reading/Schroeder_1962.pdf)
+18. J. Dattorro, "Effect design, Part 1: Reverberator and other filters", *J. Audio Eng. Soc.* 45(9), 1997. [AES E-Library](https://aes2.org/publications/elibrary-page/?id=10160) · [free copy](https://ccrma.stanford.edu/~dattorro/EffectDesignPart1.pdf)
+19. T. I. Laakso, V. Välimäki, M. Karjalainen & U. K. Laine, "Splitting the unit delay", *IEEE Signal Processing Magazine* 13(1), 1996. [doi:10.1109/79.482137](https://doi.org/10.1109/79.482137)
+20. J. L. Walsh, "A closed set of normal orthogonal functions", *American Journal of Mathematics* 45, 1923. [doi:10.2307/2387224](https://doi.org/10.2307/2387224)
 21. R. Streicher & F. A. Everest, *The New Stereo Soundbook*, Audio Engineering Associates.
 22. A. D. Blumlein, British patent 394,325, 1931 (expired; cited for the method).
-23. R. K. Cook, R. V. Waterhouse, R. D. Berendt, S. Edelman & M. C. Thompson, "Measurement of correlation coefficients in reverberant sound fields", *J. Acoust. Soc. Am.* 27(6), 1955.
-24. G. W. Elko, "Spatial coherence functions for differential microphones in isotropic noise fields", in *Microphone Arrays*, Springer, 2001 (cited for the method).
-25. ITU-R BS.775, *Multichannel stereophonic sound system with and without accompanying picture*.
-26. S. H. Linkwitz, "Active crossover networks for noncoincident drivers", *J. Audio Eng. Soc.* 24(1), 1976.
+23. R. K. Cook, R. V. Waterhouse, R. D. Berendt, S. Edelman & M. C. Thompson, "Measurement of correlation coefficients in reverberant sound fields", *J. Acoust. Soc. Am.* 27(6), 1955. [doi:10.1121/1.1908122](https://doi.org/10.1121/1.1908122)
+24. G. W. Elko, "Spatial coherence functions for differential microphones in isotropic noise fields", in *Microphone Arrays*, Springer, 2001 (cited for the method). [doi:10.1007/978-3-662-04619-7_4](https://doi.org/10.1007/978-3-662-04619-7_4)
+25. ITU-R BS.775, *Multichannel stereophonic sound system with and without accompanying picture*. [itu.int](https://www.itu.int/rec/R-REC-BS.775)
+26. S. H. Linkwitz, "Active crossover networks for noncoincident drivers", *J. Audio Eng. Soc.* 24(1), 1976. [AES E-Library](https://aes2.org/publications/elibrary-page/?id=2649)
 27. R. S. Woodworth, *Experimental Psychology*, Holt, 1938.
-28. C. P. Brown & R. O. Duda, "A structural model for binaural sound synthesis", *IEEE Transactions on Speech and Audio Processing* 6(5), 1998.
+28. C. P. Brown & R. O. Duda, "A structural model for binaural sound synthesis", *IEEE Transactions on Speech and Audio Processing* 6(5), 1998. [doi:10.1109/89.709673](https://doi.org/10.1109/89.709673)
 29. Lord Rayleigh, *The Theory of Sound*, 1877–78 (cited for the method).
-30. D. W. Batteau, "The role of the pinna in human localization", *Proceedings of the Royal Society B* 168, 1967.
-31. J. O. Smith III, *Introduction to Digital Filters* and *Spectral Audio Signal Processing*, CCRMA, Stanford (online books).
-32. R. Bristow-Johnson, "Cookbook formulae for audio EQ biquad filter coefficients" (Audio EQ Cookbook).
+30. D. W. Batteau, "The role of the pinna in human localization", *Proceedings of the Royal Society B* 168, 1967. [doi:10.1098/rspb.1967.0058](https://doi.org/10.1098/rspb.1967.0058)
+31. J. O. Smith III, *Introduction to Digital Filters* and *Spectral Audio Signal Processing*, CCRMA, Stanford (free online books). [Digital Filters](https://ccrma.stanford.edu/~jos/filters/) · [Spectral Audio Signal Processing](https://ccrma.stanford.edu/~jos/sasp/)
+32. R. Bristow-Johnson, "Cookbook formulae for audio EQ biquad filter coefficients" (Audio EQ Cookbook). [W3C note](https://www.w3.org/TR/audio-eq-cookbook/)
 33. S. Butterworth, "On the theory of filter amplifiers", *Wireless Engineer* 7, 1930.
-34. J. W. Cooley & J. W. Tukey, "An algorithm for the machine calculation of complex Fourier series", *Mathematics of Computation* 19, 1965.
-35. F. J. Harris, "On the use of windows for harmonic analysis with the discrete Fourier transform", *Proceedings of the IEEE* 66(1), 1978.
-36. M. R. Schroeder, "New method of measuring reverberation time", *J. Acoust. Soc. Am.* 37(3), 1965.
-37. IEC 61260-1:2014, *Electroacoustics — Octave-band and fractional-octave-band filters*.
-38. ISO 3382-1:2009, *Acoustics — Measurement of room acoustic parameters — Part 1: Performance spaces*.
+34. J. W. Cooley & J. W. Tukey, "An algorithm for the machine calculation of complex Fourier series", *Mathematics of Computation* 19, 1965. [doi:10.1090/S0025-5718-1965-0178586-1](https://doi.org/10.1090/S0025-5718-1965-0178586-1)
+35. F. J. Harris, "On the use of windows for harmonic analysis with the discrete Fourier transform", *Proceedings of the IEEE* 66(1), 1978. [doi:10.1109/PROC.1978.10837](https://doi.org/10.1109/PROC.1978.10837)
+36. M. R. Schroeder, "New method of measuring reverberation time", *J. Acoust. Soc. Am.* 37(3), 1965. [doi:10.1121/1.1909343](https://doi.org/10.1121/1.1909343)
+37. IEC 61260-1:2014, *Electroacoustics — Octave-band and fractional-octave-band filters — Part 1: Specifications*. [iec.ch](https://webstore.iec.ch/en/publication/5063)
+38. ISO 3382-1:2009, *Acoustics — Measurement of room acoustic parameters — Part 1: Performance spaces*. [iso.org](https://www.iso.org/standard/40979.html)
 39. L. Beranek, *Concert Halls and Opera Houses: Music, Acoustics, and Architecture*, Springer, 2nd ed., 2004.
 40. A. C. Gade, "Acoustics in halls for speech and music", in *Springer Handbook of Acoustics*, 2007.
-41. F. Martellotta et al., acoustic survey of the Roman papal basilicas following ISO 3382-1, *Journal of Sound and Vibration*, 2016.
+41. F. Martellotta, "Understanding the acoustics of Papal Basilicas in Rome by means of a coupled-volumes approach", *Journal of Sound and Vibration* 382, 2016. [doi:10.1016/j.jsv.2016.07.007](https://doi.org/10.1016/j.jsv.2016.07.007)
 42. S. Girón, L. Álvarez-Morales, M. Galindo & T. Zamarreño, "Acoustic evaluation of the cathedrals of Murcia and Toledo, Spain", Proceedings of the Institute of Acoustics.
-43. M. Alberdi, M. Galindo et al., analysis of 66 Catholic churches of the Baroque period, *Acoustics* (MDPI) 6(4), 2024.
+43. E. Alberdi, M. Galindo, Á. L. León-Rodríguez & J. León, "Acoustics in Baroque Catholic Church Spaces", *Acoustics* 6(4), 2024. [doi:10.3390/acoustics6040051](https://doi.org/10.3390/acoustics6040051)
