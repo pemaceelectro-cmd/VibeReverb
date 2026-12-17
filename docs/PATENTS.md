@@ -50,7 +50,7 @@ These are active areas with patents that have not been checked. They are kept ou
 
 ## 4. Data used by the factory presets
 
-The presets use dimensions and decay times from published sources (see `src/state/FactoryPresets.h`): building dimensions (Wigmore Hall, the Musikverein, the Pantheon), and measured reverberation times from papers and surveys (for example Martellotta et al., *Journal of Sound and Vibration*, 2016, on the Roman papal basilicas; Alberdi et al., *Acoustics*, 2024, on 66 Baroque churches). These are facts, not protected expression: only the numbers are used, and no measured impulse response or recording is included. The material absorption coefficients are generic textbook values.
+The presets use dimensions and decay times from published sources (see `src/state/FactoryPresets.h`): building dimensions (Wigmore Hall, the Musikverein, the Pantheon), and measured reverberation times from papers and surveys (for example Martellotta, *Journal of Sound and Vibration*, 2016, on the Roman papal basilicas; Alberdi et al., *Acoustics*, 2024, on 66 Baroque churches). These are facts, not protected expression: only the numbers are used, and no measured impulse response or recording is included. The material absorption coefficients are generic textbook values.
 
 ## 5. Third-party code
 

@@ -50,7 +50,7 @@ inline const std::array<FactorySpace, 10>& FactorySpaces()
     //                 twice the 4 kHz value (Murcia: 4.5 s at 125 Hz, 2.3 s at 4 kHz)
     //   Basilica:     three-aisled basilica with an apse, colonnaded aisles (open arcades), a coffered
     //                 wooden ceiling and a marble floor, on the
-    //                 lines of the Roman papal basilicas (Martellotta et al., JSV 2016, ISO 3382-1,
+    //                 lines of the Roman papal basilicas (Martellotta, JSV 2016, ISO 3382-1,
     //                 empty: mid RT about 4 to 7 s; Saint Paul Outside the Walls 7.1 s)
     //   Baroque church: Latin cross with a barrel-vaulted nave and transept, plastered masonry
     //                 walls, a light vault of plaster on lath or reeds (modelled as plaster board,
