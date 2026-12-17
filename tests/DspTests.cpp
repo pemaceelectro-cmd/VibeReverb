@@ -21,6 +21,7 @@
 #include "dsp/Spectrum.h"
 #include "state/History.h"
 #include "dsp/Surround.h"
+#include "dsp/ImpulseAnalysis.h"
 
 #include <algorithm>
 #include <chrono>
@@ -1348,4 +1349,54 @@ TEST_CASE("Surround: ITU-R BS.775 fold-down and LFE low-pass")
   CHECK(std::abs(g30) < 0.5);
   CHECK(std::abs(g120 + 6.) < 0.5); // Linkwitz-Riley: -6 dB at the cut-off
   CHECK(g480 < -40.);
+}
+
+// ---------------------------------------------------------------------------
+// M7: impulse response analysis (Visualize tab)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Analysis: Schroeder T20/T30 of a synthetic exponential decay")
+{
+  // White noise with a known decay per band: the measured T30 must match.
+  constexpr double fs = 48000.;
+  const double rt = 1.5;
+  const int length = static_cast<int>(fs * 4.);
+  std::vector<float> ir(length);
+  std::mt19937 rng(7);
+  std::normal_distribution<float> noise(0.f, 1.f);
+  for (int i = 0; i < length; i++)
+    ir[i] = noise(rng) * static_cast<float>(std::pow(10., -3. * i / (rt * fs)));
+  const BandArray freqs = DefaultBandFreqs();
+  const auto a = AnalyzeImpulse(ir, fs, freqs, BandArray {});
+  // Low bands hold few independent noise samples: their decay is less regular.
+  for (int k = 3; k < kNumDecayBands - 1; k++)
+  {
+    CHECK_MSG(std::abs(a.t30[k] - rt) < 0.1 * rt, "%g Hz: T30 %.2f s", freqs[k], a.t30[k]);
+    CHECK_MSG(std::abs(a.t20[k] - rt) < 0.12 * rt, "%g Hz: T20 %.2f s", freqs[k], a.t20[k]);
+  }
+  CHECK(a.slices == 48);
+  CHECK(a.At(0, 60) > a.At(47, 60) + 40.f); // the surface decays
+  CHECK(std::abs(a.edcDb[5][0]) < 0.01f);
+}
+
+TEST_CASE("Analysis: the offline render matches the engine's decay targets")
+{
+  constexpr double fs = 48000.;
+  ReverbSettings s;
+  s.decayMode = vr::acoustics::DecayMode::Manual;
+  s.rt60 = { 2.6, 2.4, 2.2, 2.0, 1.9, 1.8, 1.7, 1.6, 1.4, 1.2, 1.0, 0.8 };
+  s.modDepthMs = 0.1;
+  BandArray target {};
+  const auto t0 = std::chrono::steady_clock::now();
+  const std::vector<float> ir = RenderImpulse(s, fs, ImpulseLengthS(s.rt60, 0.), nullptr, &target);
+  const double renderS = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  const auto a = AnalyzeImpulse(ir, fs, s.bandFreqs, target);
+  const double totalS = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("     %.1f s of response rendered in %.2f s, analysed in %.2f s\n", ir.size() / fs, renderS, totalS - renderS);
+  for (int k = 1; k < 10; k++)
+    CHECK_MSG(std::abs(a.t30[k] - target[k]) < 0.15 * target[k], "%g Hz: target %.2f s, T30 %.2f s", s.bandFreqs[k], target[k], a.t30[k]);
+  // Cancelling stops the render.
+  int polls = 0;
+  const auto cancelled = RenderImpulse(s, fs, 5., [&polls]() { return ++polls > 3; });
+  CHECK(cancelled.empty());
 }

@@ -11,6 +11,7 @@
 #include "dsp/Smoother.h"
 #include "dsp/Spectrum.h"
 #include "dsp/Surround.h"
+#include "dsp/ImpulseWorker.h"
 #include "state/History.h"
 #include "state/Parameters.h"
 
@@ -97,6 +98,17 @@ private:
   std::vector<std::pair<IControl*, int>> mFormatControls;
   int mShownFormat = -1;
   void UpdateFormatPanels();
+
+  // Visualize page: the impulse response is rendered on a worker thread once the
+  // parameters have been still for kVizQuietS (only while the page is shown).
+  static constexpr int kVisualizePageIndex = 7;
+  static constexpr double kVizQuietS = 0.3;
+  vr::dsp::ImpulseWorker mViz;
+  int mVizBand = 5;
+  std::vector<double> mVizValues;  // parameter values of the last change seen
+  double mVizChangedAt = 0.;
+  bool mVizPending = false;
+  void UpdateVisualize();
 
   // Equalizer page: which EQ is shown (false: Dry, true: Wet), the selected band
   // of each, and the band editor controls (retargeted to the selected band).

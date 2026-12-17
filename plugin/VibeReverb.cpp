@@ -14,6 +14,7 @@
 #include "ui/PlanView.h"
 #include "ui/ArrayView.h"
 #include "ui/EqGraph.h"
+#include "ui/Visualize.h"
 #endif
 
 #include "state/FactoryPresets.h"
@@ -455,6 +456,29 @@ void VibeReverb::UpdateFormatPanels()
     pUI->SetAllControlsDirty();
 }
 
+void VibeReverb::UpdateVisualize()
+{
+  if (mSelectedPage != kVisualizePageIndex)
+    return;
+  // Render once the parameters have been still for a moment (or at once, the first time).
+  std::vector<double> values(vr::kNumParams);
+  for (int i = 0; i < vr::kNumParams; i++)
+    values[i] = GetParam(i)->Value();
+  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (values != mVizValues)
+  {
+    const bool first = mVizValues.empty();
+    mVizValues = std::move(values);
+    mVizChangedAt = first ? now - kVizQuietS : now;
+    mVizPending = true;
+  }
+  if (mVizPending && now - mVizChangedAt >= kVizQuietS)
+  {
+    mVizPending = false;
+    mViz.Request(ReadSettings());
+  }
+}
+
 std::pair<std::string, std::string> VibeReverb::FoldDownWarning() const
 {
   if (!mFoldDown.load())
@@ -780,7 +804,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     { "Equalizer", nullptr, nullptr },
     { "Mix", nullptr, nullptr },
     { "Engine", nullptr, nullptr },
-    { "Visualize", "3D waterfall and per-band energy decay curves.", "Arrives in M7" },
+    { "Visualize", nullptr, nullptr },
   };
   constexpr int kRoomPage = 0;
   constexpr int kMaterialsPage = 1;
@@ -1301,6 +1325,24 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     page.back()->SetTooltip("Peak level of each output channel");
   }
 
+  // Visualize page: waterfall on the left, decay curves on the right.
+  {
+    auto& page = mPages[kVisualizePageIndex];
+    vr::ui::VisualizeSource src;
+    src.analysis = [this]() { return mViz.Latest(); };
+    src.status = [this]() {
+      if (mViz.Busy() || mVizPending)
+        return std::string(mViz.Latest() ? "Updating..." : "Rendering the impulse response...");
+      return std::string();
+    };
+    src.getBand = [this]() { return mVizBand; };
+    src.setBand = [this](int k) { mVizBand = k; };
+    auto split = [content](const IRECT& b) { return content(b).GetFromLeft(std::round(content(b).W() * 0.6f)); };
+    page.push_back(place(new vr::ui::WaterfallView(IRECT(), src), split));
+    page.push_back(place(new vr::ui::EdcView(IRECT(), src),
+                         [content, split](const IRECT& b) { return content(b).GetReducedFromLeft(split(b).W() + 16.f); }));
+  }
+
   place(new TabBar(IRECT(), tabNames, [this](int index) { SelectPage(index); }), tabs);
   static_cast<TabBar*>(mLayout.back().first)->SetSelected(mSelectedPage);
   SelectPage(mSelectedPage);
@@ -1524,6 +1566,7 @@ void VibeReverb::OnIdle()
   {
     UpdateHistory();
     UpdateFormatPanels();
+    UpdateVisualize();
   }
 #endif
 }

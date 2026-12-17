@@ -26,6 +26,8 @@ iplug_add_plugin(VibeReverb
     ${VR_SRC_DIR}/ui/PlanView.h ${VR_SRC_DIR}/ui/PlanView.cpp
     ${VR_SRC_DIR}/ui/ArrayView.h ${VR_SRC_DIR}/ui/ArrayView.cpp
     ${VR_SRC_DIR}/ui/EqGraph.h ${VR_SRC_DIR}/ui/EqGraph.cpp
+    ${VR_SRC_DIR}/ui/Visualize.h ${VR_SRC_DIR}/ui/Visualize.cpp
+    ${VR_SRC_DIR}/dsp/Surround.h ${VR_SRC_DIR}/dsp/ImpulseAnalysis.h
     ${VR_SRC_DIR}/spatial/MicArray.h
     ${VR_SRC_DIR}/ui/Theme.h
     ${VR_SRC_DIR}/ui/Controls.h
