@@ -28,7 +28,7 @@ Milestone **M4 (equalizers and mix)**: the plug-in builds as VST3, CLAP and a st
 * **Presets** menu in the header: 7 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral), each in a Neutral, Warm or Bright version. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
 * CPU use at 48 kHz (early and late, stereo, ORTF): about 3.3 % of one core with 16 lines, and 4.6 % with 32 lines.
 
-Surround, binaural, undo/redo and the 3D waterfall come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Undo/redo, A/B, surround, binaural and the 3D waterfall come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 
