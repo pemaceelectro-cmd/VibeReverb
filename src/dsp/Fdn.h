@@ -16,6 +16,8 @@
 // * H_i(z) is the 12-band attenuation cascade of AttenuationEq.h.
 // * Each line's delay is modulated by its own slow sine (quadrature oscillator).
 // * Left input/output use the even lines, right input/output the odd lines.
+//   A third output (for a centre capsule) takes every line with signs
+//   orthogonal to both, so the three outputs are mutually decorrelated.
 #pragma once
 
 #include "dsp/AttenuationEq.h"
@@ -78,8 +80,17 @@ public:
 
   void SetModulation(double rateHz, double depthMs);
 
-  /** Adds the network output to outL/outR for n samples. */
-  void Process(const float* inL, const float* inR, float* outL, float* outR, int n);
+  static constexpr int kMaxOutputs = 3;
+
+  /** Adds the network's first nOut (<= kMaxOutputs) decorrelated outputs to out[0..nOut-1]. */
+  void Process(const float* inL, const float* inR, float* const* out, int nOut, int n);
+
+  /** Adds the left and right outputs to outL/outR for n samples. */
+  void Process(const float* inL, const float* inR, float* outL, float* outR, int n)
+  {
+    float* out[2] = { outL, outR };
+    Process(inL, inR, out, 2, n);
+  }
 
   /** Energy currently stored in the delay lines (for the losslessness test). */
   double StoredEnergy() const;
@@ -116,6 +127,7 @@ private:
   // Input/output gains and signs.
   float mIoGain = 0.f;
   std::array<float, kMaxOrder> mSign {};
+  std::array<float, kMaxOrder> mSign3 {}; // signs of the third output
 };
 
 } // namespace vr::dsp

@@ -69,8 +69,24 @@ void PlanView::OnResize()
   SetDirty(false);
 }
 
+double PlanView::ArraySignature() const
+{
+  if (!mArrayFunc)
+    return 0.;
+  const spatial::MicArray a = mArrayFunc();
+  double sig = a.count;
+  for (int k = 0; k < a.count; k++)
+  {
+    const auto& c = a.caps[k];
+    sig += (k + 1) * (c.position.x * 3.1 + c.position.y * 5.3 + c.axis.x * 7.7 + c.axis.y * 11.3 + c.pattern * 13.1);
+  }
+  return sig;
+}
+
 bool PlanView::IsDirty()
 {
+  if (ArraySignature() != mArraySignature)
+    return true;
   // The information line depends on parameters not linked to this control (height, Size...).
   if (mInfo && mInfo() != mLastInfo)
     return true;
@@ -167,16 +183,31 @@ void PlanView::Draw(IGraphics& g)
   g.DrawCircle(th::kAccent, scx, scy, kSourceRadius + 3.f, nullptr, 1.5f);
   g.DrawText(th::Value().WithFGColor(th::kAccent), "S", IRECT(scx - 8.f, scy - 8.f, scx + 8.f, scy + 8.f));
 
-  // Listener: filled marker, direction arrow and the two capsules of the ORTF pair.
+  // Listener: filled marker, direction arrow and the capsules of the microphone array.
   const double lxm = std::clamp(Val(kLisX), 0., w), lym = std::clamp(Val(kLisY), 0., l);
   const float lx = PX(lxm), ly = PY(lym);
   const float yaw = static_cast<float>(Val(kLisYaw));
   const bool lisActive = mHover == Target::Listener || mDrag == Target::Listener || mDrag == Target::ListenerAngle;
-  for (float side : { -55.f, 55.f })
+  mArraySignature = ArraySignature();
+  if (mArrayFunc)
   {
-    const Dir d = Heading(yaw + side);
-    g.DrawLine(th::kAccent, lx, ly, lx + d.x * 20.f, ly + d.y * 20.f, nullptr, 1.5f);
-    g.FillCircle(th::kAccent, lx + d.x * 20.f, ly + d.y * 20.f, 2.5f);
+    const spatial::MicArray arr = mArrayFunc();
+    double maxRel = 0.;
+    for (int k = 0; k < arr.count; k++)
+      maxRel = std::max(maxRel, arr.caps[k].position.Length());
+    // Real scale, but at least 6 px and at most 36 px from the listener.
+    const float k = maxRel > 1e-6 ? std::clamp(static_cast<float>(maxRel) * mScale, 6.f, 36.f) / static_cast<float>(maxRel) : 0.f;
+    for (int c = 0; c < arr.count; c++)
+    {
+      const auto& cap = arr.caps[c];
+      const float cx = lx + static_cast<float>(cap.position.x) * k;
+      const float cy = ly + static_cast<float>(cap.position.y) * k;
+      const float len = cap.pattern < 0.25 ? 12.f : 16.f;
+      g.DrawLine(th::kAccent, cx, cy, cx + static_cast<float>(cap.axis.x) * len, cy + static_cast<float>(cap.axis.y) * len, nullptr, 1.5f);
+      if (cap.pattern < 0.25) // figure-8 (or near): rear lobe too
+        g.DrawLine(th::kAccent, cx, cy, cx - static_cast<float>(cap.axis.x) * len * 0.7f, cy - static_cast<float>(cap.axis.y) * len * 0.7f, nullptr, 1.f);
+      g.FillCircle(th::kAccent, cx, cy, 2.5f);
+    }
   }
   const Dir f = Heading(yaw);
   g.DrawLine(th::kAccent, lx, ly, lx + f.x * 14.f, ly + f.y * 14.f, nullptr, 2.f);

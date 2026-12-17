@@ -41,6 +41,14 @@ public:
     return mBuffer[static_cast<size_t>((mWrite - delay) & mMask)];
   }
 
+  /** Fractional read with linear interpolation (delay >= 1), for delays too short for ReadCubic. */
+  inline float ReadLinear(float delay) const
+  {
+    const int i = static_cast<int>(delay);
+    const float f = delay - static_cast<float>(i);
+    return Read(i) + f * (Read(i + 1) - Read(i));
+  }
+
   /**
    * Fractional read with 4-point (3rd-order) Lagrange interpolation.
    * Used for modulated and gliding delays, where all-pass interpolation would

@@ -4,6 +4,9 @@
 #include "acoustics/Materials.h"
 #include "acoustics/Room.h"
 
+#include <cmath>
+#include "spatial/MicArray.h"
+
 #include "IPlugPluginBase.h"
 #include "IPlugParameter.h"
 
@@ -105,6 +108,27 @@ void InitParameters(iplug::IPluginBase& plugin)
       plugin.GetParam(kAbsFirst[surf] + k)->InitDouble(name, room.absorption[surf][k], 0., 1., 0.01, "", 0, "Materials");
     }
   }
+
+  // Microphones (defaults: an ORTF pair)
+  const spatial::ArraySettings mics;
+  plugin.GetParam(kMicArray)->InitEnum("Mic array", static_cast<int>(mics.type),
+                                       { "A/B", "XY", "ORTF", "NOS", "Blumlein", "Decca tree", "Mid-Side" }, 0, "Microphones");
+  plugin.GetParam(kMicSpacing)->InitDouble("Mic spacing", mics.spacingM * 100., 0., 300., 0.1, "cm", 0, "Microphones");
+  plugin.GetParam(kMicAngle)->InitDouble("Mic angle", mics.angleDeg, 0., 180., 1., "deg", 0, "Microphones", IParam::ShapeLinear(),
+                                         IParam::kUnitDegrees);
+  plugin.GetParam(kMicPattern)->InitDouble("Mic pattern", mics.pattern, 0., 1., 0.01, "", 0, "Microphones");
+  plugin.GetParam(kMicPattern)->SetDisplayFunc([](double value, WDL_String& str) {
+    for (const auto& p : spatial::StandardPatterns())
+      if (std::abs(value - p.p) < 0.005)
+      {
+        str.Set(p.name);
+        return;
+      }
+    str.SetFormatted(32, "%.2f", value);
+  });
+  plugin.GetParam(kMicCentreOffset)->InitDouble("Centre mic forward", mics.centreOffsetM * 100., 0., 300., 1., "cm", 0, "Microphones");
+  plugin.GetParam(kMicCentreLevel)->InitDouble("Centre mic level", mics.centreLevelDb, -24., 6., 0.1, "dB", 0, "Microphones");
+  plugin.GetParam(kDryMode)->InitEnum("Dry signal", 0, { "Spatialized", "Raw input" }, 0, "Mix");
 }
 
 } // namespace vr

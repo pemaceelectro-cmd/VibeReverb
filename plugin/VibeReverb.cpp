@@ -12,6 +12,7 @@
 #include "ui/Controls.h"
 #include "ui/DecayGraph.h"
 #include "ui/PlanView.h"
+#include "ui/ArrayView.h"
 #endif
 
 #include "state/FactoryPresets.h"
@@ -109,6 +110,14 @@ vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
   rs.lateGain = LevelToGain(value(vr::kLateLevel));
   rs.spatialization = value(vr::kSpatialization) / 100.;
   rs.width = value(vr::kWidth) / 100.;
+
+  auto& m = rs.mics;
+  m.type = static_cast<vr::spatial::ArrayType>(std::clamp(GetParam(vr::kMicArray)->Int(), 0, vr::spatial::kNumArrayTypes - 1));
+  m.spacingM = value(vr::kMicSpacing) / 100.;
+  m.angleDeg = value(vr::kMicAngle);
+  m.pattern = value(vr::kMicPattern);
+  m.centreOffsetM = value(vr::kMicCentreOffset) / 100.;
+  m.centreLevelDb = value(vr::kMicCentreLevel);
   return rs;
 }
 
@@ -276,6 +285,28 @@ std::string VibeReverb::CurrentPresetName() const
   return "Custom";
 }
 
+void VibeReverb::ApplyMicArray(int type)
+{
+  // Choosing an array loads its usual spacing, angle and pattern (all editable).
+  const auto& d = vr::spatial::GetArrayDefaults(static_cast<vr::spatial::ArrayType>(type));
+  SetParamFromUI(vr::kMicArray, type);
+  SetParamFromUI(vr::kMicSpacing, d.spacingCm);
+  SetParamFromUI(vr::kMicAngle, d.angleDeg);
+  SetParamFromUI(vr::kMicPattern, d.pattern);
+  if (static_cast<vr::spatial::ArrayType>(type) == vr::spatial::ArrayType::Decca)
+  {
+    const vr::spatial::ArraySettings defaults;
+    SetParamFromUI(vr::kMicCentreOffset, defaults.centreOffsetM * 100.);
+    SetParamFromUI(vr::kMicCentreLevel, defaults.centreLevelDb);
+  }
+}
+
+vr::spatial::MicArray VibeReverb::CurrentMicArray(bool withYaw) const
+{
+  const vr::dsp::ReverbSettings s = ReadSettings();
+  return vr::spatial::MakeMicArray(s.mics, {}, withYaw ? s.room.listenerYawDeg : 0.);
+}
+
 void VibeReverb::ApplyMaterial(int surface, int materialIdx)
 {
   // The material is evaluated at the current band frequencies.
@@ -432,7 +463,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     { "Room", nullptr, nullptr },
     { "Materials", nullptr, nullptr },
     { "Decay", nullptr, nullptr },
-    { "Microphones", "Output format, microphone array, spacing, angle and polar patterns. Until then the listener is an ORTF pair.", "Arrives in M3 (stereo) and M6 (surround and binaural)" },
+    { "Microphones", nullptr, nullptr },
     { "Equalizer", "Dry and wet parametric equalizers with band solo and analyzer.", "Arrives in M4" },
     { "Mix", "Dry, wet, early/late balance, spatialization and output levels.", "Arrives in M4" },
     { "Engine", nullptr, nullptr },
@@ -441,6 +472,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   constexpr int kRoomPage = 0;
   constexpr int kMaterialsPage = 1;
   constexpr int kDecayPage = 2;
+  constexpr int kMicsPage = 3;
   constexpr int kEnginePage = 6;
   static constexpr int kBands = vr::dsp::kNumDecayBands;
 
@@ -470,7 +502,9 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     static const int planParams[PlanView::kNumVals] = {
       vr::kRoomWidth, vr::kRoomLength, vr::kSourceX, vr::kSourceY, vr::kSourceWidth, vr::kListenerX, vr::kListenerY, vr::kListenerYaw
     };
-    page.push_back(place(new PlanView(IRECT(), planParams, [this]() { return RoomSummary(); }),
+    auto* plan = new PlanView(IRECT(), planParams, [this]() { return RoomSummary(); });
+    plan->SetArrayFunc([this]() { return CurrentMicArray(true); });
+    page.push_back(place(plan,
                          [content](const IRECT& b) { return content(b).GetReducedFromRight(kPanelW + 16.f); }));
 
     auto cell = [content](const IRECT& b, int column, int row) {
@@ -618,6 +652,68 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     }
   }
 
+  // Microphones page: array diagram on the left, settings on the right.
+  {
+    auto& page = mPages[kMicsPage];
+    static constexpr float kPanelW = 300.f;
+    page.push_back(place(new ArrayView(IRECT(), [this]() { return CurrentMicArray(false); },
+                                       [this]() {
+                                         const auto t = static_cast<vr::spatial::ArrayType>(GetParam(vr::kMicArray)->Int());
+                                         return std::string(vr::spatial::GetArrayDefaults(t).description);
+                                       }),
+                         [content](const IRECT& b) { return content(b).GetReducedFromRight(kPanelW + 24.f); }));
+
+    auto at = [content](int row) {
+      return [content, row](const IRECT& b) { return content(b).GetFromRight(kPanelW).GetFromTop(26.f).GetVShifted(row * 30.f); };
+    };
+    sectionTitle(page, "Array", at(0));
+    std::vector<std::string> arrayNames;
+    for (int i = 0; i < vr::spatial::kNumArrayTypes; i++)
+      arrayNames.emplace_back(vr::spatial::GetArrayDefaults(static_cast<vr::spatial::ArrayType>(i)).name);
+    auto* arrayMenu = new ActionMenu(IRECT(), "Array", arrayNames, [this](int i) { ApplyMicArray(i); });
+    arrayMenu->SetLabelFunc([this]() {
+      return std::string("Array: ") + vr::spatial::GetArrayDefaults(static_cast<vr::spatial::ArrayType>(GetParam(vr::kMicArray)->Int())).name;
+    });
+    arrayMenu->SetTooltip("Choose a microphone array: it loads its usual spacing, angle and pattern, which can then be edited");
+    page.push_back(place(arrayMenu, at(1)));
+    labelledField(page, "Spacing", vr::kMicSpacing, at(2));
+    page.back()->SetTooltip("Distance between the left and right capsules");
+    labelledField(page, "Angle", vr::kMicAngle, at(3));
+    page.back()->SetTooltip("Angle between the left and right capsule axes (not used by Mid-Side)");
+
+    // Pattern: a menu of the standard patterns, and the value itself (continuous).
+    std::vector<std::string> patternNames;
+    for (const auto& p : vr::spatial::StandardPatterns())
+      patternNames.emplace_back(p.name);
+    page.push_back(place(new ITextControl(IRECT(), "Pattern", th::Body(), COLOR_TRANSPARENT),
+                         [at](const IRECT& b) { return at(4)(b).GetFromLeft(80.f); }));
+    auto* patternMenu = new ActionMenu(IRECT(), "Pattern", patternNames,
+                                       [this](int i) { SetParamFromUI(vr::kMicPattern, vr::spatial::StandardPatterns()[i].p); });
+    patternMenu->SetLabelFunc([this]() {
+      const double p = GetParam(vr::kMicPattern)->Value();
+      for (const auto& sp : vr::spatial::StandardPatterns())
+        if (std::abs(p - sp.p) < 0.005)
+          return std::string(sp.name);
+      return std::string("Custom");
+    });
+    patternMenu->SetTooltip("Polar pattern of the capsules (the mid capsule for Mid-Side; the side capsule is always a figure-8)");
+    page.push_back(place(patternMenu, [at](const IRECT& b) { return at(4)(b).GetReducedFromLeft(84.f).GetReducedFromRight(84.f); }));
+    page.push_back(place(new ValueField(IRECT(), vr::kMicPattern), [at](const IRECT& b) { return at(4)(b).GetFromRight(80.f); }));
+    page.back()->SetTooltip("Pattern value p: 1 omni, 0.5 cardioid, 0 figure-8 (gain = p + (1 - p) cos angle)");
+
+    sectionTitle(page, "Decca tree centre", at(6));
+    labelledField(page, "Forward", vr::kMicCentreOffset, at(7));
+    page.back()->SetTooltip("Distance of the centre capsule in front of the left/right pair (Decca tree only)");
+    labelledField(page, "Level in L and R", vr::kMicCentreLevel, at(8));
+    page.back()->SetTooltip("Level of the centre capsule in the left and right outputs (Decca tree only)");
+
+    sectionTitle(page, "Direct sound", at(10));
+    page.push_back(place(new EnumMenu(IRECT(), vr::kDryMode, "Dry", true), at(11)));
+    page.back()->SetTooltip("Spatialized: the dry signal as the microphones hear it. Raw input: the input unchanged (classic insert use)");
+    labelledField(page, "Spatialization", vr::kSpatialization, at(12));
+    page.back()->SetTooltip("0 %: no added latency, dry at input level. 100 %: the real distance delay and level loss of the room");
+  }
+
   // Engine page: network structure on the left, diffusion and modulation knobs, CPU load.
   {
     auto& page = mPages[kEnginePage];
@@ -725,6 +821,7 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 #endif
 
   const int nIn = std::max(1, NInChansConnected());
+  const bool rawDry = GetParam(vr::kDryMode)->Int() == 1; // classic insert use: the input, unprocessed
   const int nOut = NOutChansConnected();
 
   // Processed in chunks so that the float scratch buffers have a fixed size.
@@ -741,18 +838,19 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       mInR[s] = static_cast<float>(r);
     }
 
-    // Wet: the reverb engine (no direct sound in the wet signal).
-    mEngine.Process(mInL.data(), mInR.data(), mWetL.data(), mWetR.data(), n);
+    // Wet (early + late) and the direct sound picked up by the microphones.
+    mEngine.Process(mInL.data(), mInR.data(), mWetL.data(), mWetR.data(), mDryL.data(), mDryR.data(), n);
+    const float* dryL = rawDry ? mInL.data() : mDryL.data();
+    const float* dryR = rawDry ? mInR.data() : mDryR.data();
 
-    // Dry + wet, then the output gain. In M1 the dry signal is not yet
-    // spatialized (that arrives with the microphones in M3).
+    // Dry + wet, then the output gain.
     for (int s = 0; s < n; s++)
     {
       const double dry = mDryGain.Process();
       const double wet = mWetGain.Process();
       const double out = mOutputGain.Process();
-      const double l = (dry * mInL[s] + wet * mWetL[s]) * out;
-      const double r = (dry * mInR[s] + wet * mWetR[s]) * out;
+      const double l = (dry * dryL[s] + wet * mWetL[s]) * out;
+      const double r = (dry * dryR[s] + wet * mWetR[s]) * out;
       if (nOut > 0) outputs[0][pos + s] = static_cast<sample>(l);
       if (nOut > 1) outputs[1][pos + s] = static_cast<sample>(r);
     }

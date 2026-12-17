@@ -1,6 +1,8 @@
 // VibeReverb - plan view of the room: outline, source(s), listener and its
 // microphone pair, seen from above (docs/ARCHITECTURE.md, section 9.2).
 //
+// The listener's microphone capsules are drawn with their directions (spacing
+// enlarged so that it stays visible).
 // Linked to eight parameters: room width and length, source X/Y and width,
 // listener X/Y and angle.
 //   drag the source or the listener   -> moves it (Shift: fine)
@@ -12,6 +14,7 @@
 #pragma once
 
 #include "IControl.h"
+#include "spatial/MicArray.h"
 
 #include <functional>
 #include <initializer_list>
@@ -31,6 +34,9 @@ public:
 
   /** params: the parameter index of each EVal, in order. info: text shown under the plan. */
   PlanView(const IRECT& bounds, const int (&params)[kNumVals], std::function<std::string()> info);
+
+  /** The microphone array, built around (0, 0, 0) with the listener's yaw, drawn at the listener. */
+  void SetArrayFunc(std::function<spatial::MicArray()> func) { mArrayFunc = std::move(func); }
 
   void Draw(IGraphics& g) override;
   void OnResize() override;
@@ -61,6 +67,9 @@ private:
   void DrawReflections(IGraphics& g);
 
   std::function<std::string()> mInfo;
+  std::function<spatial::MicArray()> mArrayFunc;
+  double mArraySignature = 0.; // checksum of the array as last drawn
+  double ArraySignature() const;
   std::string mLastInfo; // information line as last drawn
   IRECT mArea;          // drawing area for the room
   struct Point { float x = 0.f, y = 0.f; };

@@ -64,6 +64,9 @@ private:
   void ApplyRt60Preset(int presetIdx);
   void ApplyMaterial(int surface, int materialIdx);
   void ApplyFactoryPreset(int index);
+  void ApplyMicArray(int type);
+  /** The current array, around (0, 0, 0); yaw: the listener's or 0. */
+  vr::spatial::MicArray CurrentMicArray(bool withYaw) const;
   std::string CurrentPresetName() const;
   std::string MaterialName(int surface) const;
   std::string RoomSummary() const;
@@ -93,7 +96,7 @@ private:
 #if IPLUG_DSP
   static constexpr int kChunk = 256; // processing chunk (float scratch buffers)
   vr::dsp::ReverbEngine mEngine;
-  std::array<float, kChunk> mInL {}, mInR {}, mWetL {}, mWetR {};
+  std::array<float, kChunk> mInL {}, mInR {}, mWetL {}, mWetR {}, mDryL {}, mDryR {};
   vr::dsp::OnePoleSmoother mInputGain, mOutputGain, mDryGain, mWetGain;
   IPeakAvgSender<2> mInputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };
   IPeakAvgSender<2> mOutputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };

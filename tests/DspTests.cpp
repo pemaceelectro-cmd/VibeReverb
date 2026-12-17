@@ -16,6 +16,7 @@
 #include "dsp/EarlyReflections.h"
 #include "dsp/ReflectionEq.h"
 #include "state/FactoryPresets.h"
+#include "spatial/MicArray.h"
 
 #include <algorithm>
 #include <chrono>
@@ -551,6 +552,162 @@ TEST_CASE("Factory spaces have plausible decay times")
     std::printf("     %-13s RT60 %.2f s at 1-1.6 kHz (%.2f s at 125 Hz, %.2f s at 6.3 kHz)\n", sp.name, mid, rt[1], rt[10]);
     CHECK_MSG(mid >= lo[i] && mid <= hi[i], "%s: %.2f s", sp.name, mid);
     CHECK_MSG(rt[1] <= 2.5 * mid, "%s: bass decay %.2f s too long", sp.name, rt[1]);
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// M3: microphone arrays, spatialized dry signal, late-field coherence
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Microphone arrays: geometry and output mixes")
+{
+  using namespace vr::spatial;
+  const Vec3 lis { 5., 5., 1.5 };
+  ArraySettings a;
+  a.type = ArrayType::ORTF; a.spacingM = 0.17; a.angleDeg = 110.; a.pattern = 0.5;
+  MicArray m = MakeMicArray(a, lis, 0.);
+  CHECK(m.count == 2);
+  CHECK_MSG(std::abs((m.caps[0].position - m.caps[1].position).Length() - 0.17) < 1e-9, "ORTF spacing");
+  CHECK_MSG(std::abs(std::acos(m.caps[0].axis.Dot(m.caps[1].axis)) * 180. / kPi - 110.) < 1e-6, "ORTF angle");
+  CHECK_MSG(m.caps[0].position.x < m.caps[1].position.x, "left capsule on the left (facing -y)");
+
+  a.type = ArrayType::Decca; a.spacingM = 2.; a.pattern = 1.; a.centreOffsetM = 1.5; a.centreLevelDb = -3.;
+  m = MakeMicArray(a, lis, 90.); // facing the right wall (+x)
+  CHECK(m.count == 3);
+  CHECK_MSG(std::abs(m.caps[2].position.x - 6.5) < 1e-9 && std::abs(m.caps[2].position.y - 5.) < 1e-9, "Decca centre forward");
+  CHECK_MSG(std::abs(m.mix[0][2] - std::pow(10., -3. / 20.)) < 1e-9 && m.mix[0][2] == m.mix[1][2], "Decca centre in L and R");
+
+  a.type = ArrayType::MidSide; a.pattern = 0.5;
+  m = MakeMicArray(a, lis, 0.);
+  CHECK(m.mix[0][0] == 1. && m.mix[1][0] == 1. && m.mix[0][1] == 1. && m.mix[1][1] == -1.);
+  CHECK_MSG(m.caps[1].pattern == 0. && std::abs(m.caps[1].axis.x + 1.) < 1e-9, "side figure-8 points left");
+
+  // Diffuse coherence: XY cardioids at 90 degrees -> 0.75; Blumlein -> 0; spaced omnis -> sinc(kd).
+  Capsule c1 { lis, vr::acoustics::HeadingVector(-45.), 0.5 }, c2 { lis, vr::acoustics::HeadingVector(45.), 0.5 };
+  CHECK(std::abs(DiffuseCoherence(c1, c2, 1000., 343.) - 0.75) < 1e-9);
+  c1.pattern = c2.pattern = 0.;
+  CHECK(std::abs(DiffuseCoherence(c1, c2, 1000., 343.)) < 1e-9);
+  Capsule o1 { lis, vr::acoustics::HeadingVector(0.), 1. }, o2 { lis + Vec3 { 1., 0., 0. }, vr::acoustics::HeadingVector(0.), 1. };
+  const double kd = 2. * kPi * 100. / 343.;
+  CHECK(std::abs(DiffuseCoherence(o1, o2, 100., 343.) - std::sin(kd) / kd) < 1e-9);
+}
+
+namespace {
+
+ReverbSettings DrySettings(double spatialization, vr::spatial::ArrayType type)
+{
+  ReverbSettings s;
+  s.room.width = 20.; s.room.length = 30.; s.room.height = 12.;
+  s.room.source = { 10., 5., 1.5 };
+  s.room.listener = { 10., 15., 1.5 }; // 10 m straight ahead
+  s.room.humidityPct = 100.;           // little air absorption
+  s.stereoSource = false;
+  s.spatialization = spatialization;
+  s.mics.type = type;
+  const auto& d = vr::spatial::GetArrayDefaults(type);
+  s.mics.spacingM = d.spacingCm / 100.;
+  s.mics.angleDeg = d.angleDeg;
+  s.mics.pattern = d.pattern;
+  return s;
+}
+
+void RenderDry(const ReverbSettings& s, int length, std::vector<float>& dryL, std::vector<float>& dryR)
+{
+  ReverbEngine engine;
+  engine.SetSettings(s);
+  engine.Prepare(48000.);
+  std::vector<float> in(length, 0.f), wetL(length), wetR(length);
+  in[0] = 1.f;
+  dryL.assign(length, 0.f);
+  dryR.assign(length, 0.f);
+  engine.Process(in.data(), in.data(), wetL.data(), wetR.data(), dryL.data(), dryR.data(), length);
+}
+
+double Correlation(const std::vector<float>& a, const std::vector<float>& b, int i0, int i1)
+{
+  double ab = 0., aa = 0., bb = 0.;
+  for (int i = i0; i < i1; i++)
+  {
+    ab += a[i] * b[i];
+    aa += a[i] * a[i];
+    bb += b[i] * b[i];
+  }
+  return ab / std::sqrt(aa * bb + 1e-30);
+}
+
+} // namespace
+
+TEST_CASE("Dry signal: no latency at input level when normalized, true distance when spatialized")
+{
+  using namespace vr::spatial;
+  const double fs = 48000.;
+  for (ArrayType type : { ArrayType::XY, ArrayType::ORTF, ArrayType::AB, ArrayType::Decca, ArrayType::MidSide })
+  {
+    std::vector<float> l, r;
+    RenderDry(DrySettings(0., type), 4096, l, r);
+    int first = 0;
+    while (first < 4096 && std::abs(l[first]) < 1e-6f && std::abs(r[first]) < 1e-6f) first++;
+    // Level: area of the response (DC gain), loudest channel = 1.
+    double areaL = 0., areaR = 0.;
+    for (int i = 0; i < 4096; i++) { areaL += l[i]; areaR += r[i]; }
+    const char* name = GetArrayDefaults(type).name;
+    CHECK_MSG(first == 0, "%s: dry starts at sample %d", name, first);
+    CHECK_MSG(std::abs(std::max(std::abs(areaL), std::abs(areaR)) - 1.) < 0.02, "%s: dry level %.3f / %.3f", name, areaL, areaR);
+    CHECK_MSG(std::abs(areaL - areaR) < 0.02, "%s: centred source gives equal channels (%.3f / %.3f)", name, areaL, areaR);
+  }
+
+  // Fully spatialized XY: arrival at 10 m / c, gain cos-pattern(45 deg) / 10 m.
+  std::vector<float> l, r;
+  RenderDry(DrySettings(1., ArrayType::XY), 4096, l, r);
+  const double c = vr::acoustics::SpeedOfSound(20.);
+  int first = 0;
+  while (first < 4096 && std::abs(l[first]) < 1e-6f) first++;
+  double area = 0.;
+  for (float v : l) area += v;
+  const double expected = (0.5 + 0.5 * std::cos(45. * kPi / 180.)) / 10.;
+  CHECK_MSG(std::abs(first - 10. / c * fs) < 3., "spatialized arrival at sample %d, expected %.1f", first, 10. / c * fs);
+  CHECK_MSG(std::abs(20. * std::log10(area / expected)) < 0.5, "spatialized level %.4f, expected %.4f", area, expected);
+}
+
+TEST_CASE("Late field: coherence between left and right follows the array")
+{
+  using namespace vr::spatial;
+  const double fs = 48000.;
+  struct Case { ArrayType type; double spacingCm; double bandHz; double expected; };
+  // Coincident cardioids at 90 degrees: 0.75 at all frequencies. Crossed figure-8s: 0.
+  // Omnis 1 m apart: decorrelated well above c / (2 pi d) = 55 Hz.
+  const Case cases[] = {
+    { ArrayType::XY, 0., 0., 0.75 },
+    { ArrayType::Blumlein, 0., 0., 0. },
+    { ArrayType::AB, 100., 2000., 0. },
+  };
+  for (const Case& k : cases)
+  {
+    ReverbSettings s = DrySettings(1., k.type);
+    s.mics.spacingM = k.spacingCm / 100.;
+    s.decayMode = vr::acoustics::DecayMode::Manual;
+    s.rt60.fill(3.);
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.SetPartsEnabled(false, true);
+    engine.Prepare(fs);
+    std::vector<float> l, r;
+    RenderImpulseResponse(engine, static_cast<int>(2. * fs), l, r);
+    if (k.bandHz > 0.)
+    {
+      Biquad a1, a2, b1, b2;
+      for (Biquad* b : { &a1, &a2, &b1, &b2 })
+        b->SetCoeffs(DesignBandPass(k.bandHz, 2., fs));
+      for (size_t i = 0; i < l.size(); i++)
+      {
+        l[i] = static_cast<float>(a2.Process(a1.Process(l[i])));
+        r[i] = static_cast<float>(b2.Process(b1.Process(r[i])));
+      }
+    }
+    const double rho = Correlation(l, r, static_cast<int>(0.3 * fs), static_cast<int>(1.8 * fs));
+    std::printf("     %-9s late-field coherence %.2f (target %.2f)\n", GetArrayDefaults(k.type).name, rho, k.expected);
+    CHECK_MSG(std::abs(rho - k.expected) < 0.12, "%s: coherence %.2f, expected %.2f", GetArrayDefaults(k.type).name, rho, k.expected);
   }
 }
 

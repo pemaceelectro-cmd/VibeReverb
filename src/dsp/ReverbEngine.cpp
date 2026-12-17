@@ -18,8 +18,7 @@ constexpr double kOrderFadeS = 0.12;       // crossfade length for FDN order cha
 // All-pass delays (ms), mutually different between left and right.
 constexpr double kDiffuseMsL[4] = { 3.1, 4.7, 7.3, 11.3 };
 constexpr double kDiffuseMsR[4] = { 3.7, 5.3, 8.1, 12.1 };
-constexpr double kOutMsL[2] = { 1.7, 4.3 };
-constexpr double kOutMsR[2] = { 2.3, 5.1 };
+constexpr double kOutMs[kMaxCapsules][2] = { { 1.7, 4.3 }, { 2.3, 5.1 }, { 2.9, 3.7 } };
 constexpr float kOutAllpassGain = 0.5f;
 
 double SmoothLog(double current, double target, double k)
@@ -28,6 +27,72 @@ double SmoothLog(double current, double target, double k)
 }
 
 bool Differs(double a, double b, double relTol) { return std::abs(a - b) > relTol * std::abs(b); }
+
+// Field-by-field comparisons: a byte comparison would also compare the padding
+// bytes, which differ between two copies built separately.
+bool Same(const acoustics::Vec3& a, const acoustics::Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+
+bool Same(const acoustics::RoomSettings& a, const acoustics::RoomSettings& b)
+{
+  return a.width == b.width && a.length == b.length && a.height == b.height && a.scale == b.scale && Same(a.source, b.source)
+      && a.sourceWidth == b.sourceWidth && Same(a.listener, b.listener) && a.listenerYawDeg == b.listenerYawDeg
+      && a.temperatureC == b.temperatureC && a.humidityPct == b.humidityPct && a.formula == b.formula
+      && a.absorption == b.absorption;
+}
+
+bool Same(const spatial::ArraySettings& a, const spatial::ArraySettings& b)
+{
+  return a.type == b.type && a.spacingM == b.spacingM && a.angleDeg == b.angleDeg && a.pattern == b.pattern
+      && a.centreOffsetM == b.centreOffsetM && a.centreLevelDb == b.centreLevelDb;
+}
+
+// Keep in step with ReverbSettings: every field must be compared.
+bool Same(const ReverbSettings& a, const ReverbSettings& b)
+{
+  return a.order == b.order && a.matrix == b.matrix && a.diffusion == b.diffusion && a.modRateHz == b.modRateHz
+      && a.modDepthMs == b.modDepthMs && a.bandFreqs == b.bandFreqs && a.decayMode == b.decayMode && a.rt60 == b.rt60
+      && a.trims == b.trims && a.decayScale == b.decayScale && Same(a.room, b.room) && a.stereoSource == b.stereoSource
+      && Same(a.mics, b.mics) && a.preDelayMs == b.preDelayMs && a.earlyGain == b.earlyGain && a.lateGain == b.lateGain
+      && a.spatialization == b.spatialization && a.width == b.width;
+}
+
+/**
+ * Lower-triangular L with L L^T = C (n x n). A coherence matrix built from the
+ * approximate model may not be positive definite: its off-diagonal terms are
+ * then shrunk until it is.
+ */
+void CholeskyOfCoherence(const double (&c)[kMaxCapsules][kMaxCapsules], int n, double (&l)[kMaxCapsules][kMaxCapsules])
+{
+  for (double shrink = 1.; shrink > 0.; shrink -= 0.05)
+  {
+    bool ok = true;
+    for (auto& row : l)
+      for (double& v : row)
+        v = 0.;
+    for (int i = 0; i < n && ok; i++)
+    {
+      for (int j = 0; j <= i; j++)
+      {
+        double sum = (i == j) ? 1. : shrink * c[i][j];
+        for (int k = 0; k < j; k++)
+          sum -= l[i][k] * l[j][k];
+        if (i == j)
+        {
+          if (sum <= 1e-6) { ok = false; break; }
+          l[i][i] = std::sqrt(sum);
+        }
+        else
+        {
+          l[i][j] = sum / l[j][j];
+        }
+      }
+    }
+    if (ok)
+      return;
+  }
+  for (int i = 0; i < n; i++)
+    l[i][i] = 1.; // fully decorrelated (not reached in practice)
+}
 
 } // namespace
 
@@ -52,18 +117,22 @@ void ReverbEngine::Prepare(double sampleRate)
     mDiffuseL[i].SetDelay(static_cast<int>(kDiffuseMsL[i] * 0.001 * mFs));
     mDiffuseR[i].SetDelay(static_cast<int>(kDiffuseMsR[i] * 0.001 * mFs));
   }
-  for (int i = 0; i < 2; i++)
+  for (int c = 0; c < kMaxCapsules; c++)
   {
-    mOutAllpassL[i].Prepare(static_cast<int>(kOutMsL[i] * 0.001 * mFs) + 2);
-    mOutAllpassR[i].Prepare(static_cast<int>(kOutMsR[i] * 0.001 * mFs) + 2);
-    mOutAllpassL[i].SetDelay(static_cast<int>(kOutMsL[i] * 0.001 * mFs));
-    mOutAllpassR[i].SetDelay(static_cast<int>(kOutMsR[i] * 0.001 * mFs));
-    mOutAllpassL[i].SetGain(kOutAllpassGain);
-    mOutAllpassR[i].SetGain(kOutAllpassGain);
+    for (int i = 0; i < 2; i++)
+    {
+      Allpass& a = mOutAllpass[c][i];
+      a.Prepare(static_cast<int>(kOutMs[c][i] * 0.001 * mFs) + 2);
+      a.SetDelay(static_cast<int>(kOutMs[c][i] * 0.001 * mFs));
+      a.SetGain(kOutAllpassGain);
+    }
   }
 
-  for (auto* v : { &mPreL, &mPreR, &mBufL, &mBufR, &mFadeL, &mFadeR, &mEarlyL, &mEarlyR })
+  for (auto* v : { &mPreL, &mPreR, &mBufL, &mBufR })
     v->assign(kChunk, 0.f);
+  for (int c = 0; c < kMaxCapsules; c++)
+    for (auto* v : { &mLate[c], &mFade[c], &mEarlyCap[c], &mDirectCap[c] })
+      v->assign(kChunk, 0.f);
   mFadeLength = std::max(1, static_cast<int>(kOrderFadeS * mFs));
 
   Reset();
@@ -71,8 +140,7 @@ void ReverbEngine::Prepare(double sampleRate)
 
 void ReverbEngine::SetSettings(const ReverbSettings& settings)
 {
-  // A byte comparison is enough: a spurious difference only costs one update.
-  if (std::memcmp(&settings, &mTarget, sizeof(ReverbSettings)) != 0)
+  if (!Same(settings, mTarget))
   {
     mTarget = settings;
     mTargetChanged = true;
@@ -87,7 +155,7 @@ void ReverbEngine::UpdateDerived(bool snap)
   d.rt60 = acoustics::EffectiveRt60(s.decayMode, s.room, d.freqs, s.rt60, s.trims, s.decayScale);
 
   // Early reflections (geometry, taps, class filters).
-  mEarlyInfo = mEarly.Configure(s.room, d.freqs, s.stereoSource, s.spatialization, snap);
+  mEarlyInfo = mEarly.Configure(s.room, d.freqs, s.stereoSource, s.spatialization, s.mics, snap);
   d.earlyGain = s.earlyGain;
 
   // FDN delays follow the mean free path of the room.
@@ -106,15 +174,17 @@ void ReverbEngine::UpdateDerived(bool snap)
   // Level: a diffuse field of energy 4 pi c / V per second (image-source density
   // times 1/r^2, for a source of unit level at 1 m), decayed to the mixing time.
   // An FDN fed with unit energy outputs about 1 / (N m) per sample per channel.
+  // The pattern of each capsule (its diffuse-field sensitivity) is applied by the
+  // late-field matrices.
   double logRt = 0.;
   for (int k = 4; k <= 8; k++)
     logRt += std::log(d.rt60[k]);
   const double midRt = std::exp(logRt / 5.);
   const double nm = mOrder * baseMean * d.fdnSize;
-  const double diffuse = MakeOrtfPair(g.listener, g.yawDeg)[0].DiffuseEnergy();
   const double fieldPerSample = 4. * kPi * c / (g.Volume() * mFs);
   const double decayToStart = std::exp(-6.9078 * mEarlyInfo.mixingTimeS / midRt);
-  d.lateGain = std::sqrt(fieldPerSample * nm * diffuse) * decayToStart * mEarlyInfo.commonGain * s.lateGain;
+  d.lateGain = std::sqrt(fieldPerSample * nm) * decayToStart * mEarlyInfo.commonGain * s.lateGain;
+  UpdateLateMatrices(mEarly.GetArray(), c);
 
   d.diffusion = s.diffusion;
   d.width = s.width;
@@ -122,6 +192,50 @@ void ReverbEngine::UpdateDerived(bool snap)
 
   mTargetChanged = false;
   mSamplesSinceDerived = 0;
+}
+
+void ReverbEngine::UpdateLateMatrices(const MicArray& array, double speedOfSound)
+{
+  Derived& d = mDerived;
+  const int n = array.count;
+
+  // Crossover between the "low" and "high" coherence regions: where k d = 1 for
+  // the mean spacing of the capsules (spaced omnis decorrelate above it).
+  double spacing = 0.;
+  int pairs = 0;
+  for (int a = 0; a < n; a++)
+    for (int b = a + 1; b < n; b++, pairs++)
+      spacing += (array.caps[a].position - array.caps[b].position).Length();
+  spacing = pairs > 0 ? spacing / pairs : 0.;
+  d.crossoverHz = std::clamp(speedOfSound / (2. * kPi * std::max(spacing, 0.01)), 50., 5000.);
+  // Representative frequencies of each band: k d = 0.5 below (nearly coherent) and
+  // k d = pi above (the first zero of sin(kd)/kd: spaced capsules fully decorrelated).
+  const double fLow = 0.5 * d.crossoverHz, fHigh = kPi * d.crossoverHz;
+
+  for (int a = 0; a < kMaxCapsules; a++)
+  {
+    for (int b = 0; b < kMaxCapsules; b++)
+    {
+      const bool live = a < n && b < n;
+      mCohLow[a][b] = live ? (a == b ? 1. : spatial::DiffuseCoherence(array.caps[a], array.caps[b], fLow, speedOfSound)) : 0.;
+      mCohHigh[a][b] = live ? (a == b ? 1. : spatial::DiffuseCoherence(array.caps[a], array.caps[b], fHigh, speedOfSound)) : 0.;
+    }
+  }
+  double lowL[kMaxCapsules][kMaxCapsules], highL[kMaxCapsules][kMaxCapsules];
+  CholeskyOfCoherence(mCohLow, n, lowL);
+  CholeskyOfCoherence(mCohHigh, n, highL);
+  for (int a = 0; a < kMaxCapsules; a++)
+  {
+    const double sens = a < n ? std::sqrt(array.caps[a].DiffuseEnergy()) : 0.;
+    for (int j = 0; j < kMaxCapsules; j++)
+    {
+      d.lateLow[a][j] = a < n && j < n ? sens * lowL[a][j] : 0.;
+      d.lateHigh[a][j] = a < n && j < n ? sens * highL[a][j] : 0.;
+    }
+  }
+  for (int o = 0; o < spatial::kNumOutputs; o++)
+    for (int k = 0; k < kMaxCapsules; k++)
+      d.mix[o][k] = k < n ? array.mix[o][k] : 0.;
 }
 
 void ReverbEngine::ConfigureFdn(Fdn& fdn, bool snap)
@@ -173,8 +287,21 @@ void ReverbEngine::Reset()
   mEarlyGain = static_cast<float>(mSmoothed.earlyGain);
   for (auto& a : mDiffuseL) a.Clear();
   for (auto& a : mDiffuseR) a.Clear();
-  for (auto& a : mOutAllpassL) a.Clear();
-  for (auto& a : mOutAllpassR) a.Clear();
+  for (auto& cap : mOutAllpass)
+    for (auto& a : cap)
+      a.Clear();
+  for (int a = 0; a < kMaxCapsules; a++)
+  {
+    for (int j = 0; j < kMaxCapsules; j++)
+    {
+      mLateLow[a][j] = static_cast<float>(mSmoothed.lateLow[a][j]);
+      mLateHigh[a][j] = static_cast<float>(mSmoothed.lateHigh[a][j]);
+    }
+    for (int o = 0; o < spatial::kNumOutputs; o++)
+      mMix[o][a] = static_cast<float>(mSmoothed.mix[o][a]);
+  }
+  mCrossoverState.fill(0.f);
+  mCrossoverCoef = static_cast<float>(1. - std::exp(-2. * kPi * mSmoothed.crossoverHz / mFs));
   mDiffusionGain = static_cast<float>(0.75 * mSmoothed.diffusion);
   mWidth = static_cast<float>(mSmoothed.width);
 }
@@ -196,18 +323,26 @@ void ReverbEngine::UpdateSmoothed(int n, bool snap)
   s.diffusion += (t.diffusion - s.diffusion) * k;
   s.width += (t.width - s.width) * k;
   s.modDepthMs += (t.modDepthMs - s.modDepthMs) * k;
+  s.crossoverHz = SmoothLog(s.crossoverHz, t.crossoverHz, k);
+  // Matrices and mixes: ramped linearly over each chunk in ProcessChunk.
+  std::memcpy(s.lateLow, t.lateLow, sizeof(s.lateLow));
+  std::memcpy(s.lateHigh, t.lateHigh, sizeof(s.lateHigh));
+  std::memcpy(s.mix, t.mix, sizeof(s.mix));
 }
 
-void ReverbEngine::Process(const float* inL, const float* inR, float* wetL, float* wetR, int nFrames)
+void ReverbEngine::Process(const float* inL, const float* inR, float* wetL, float* wetR, float* dryL, float* dryR,
+                           int nFrames)
 {
+  const bool withDry = dryL && dryR;
   for (int pos = 0; pos < nFrames; pos += kChunk)
   {
     const int n = std::min(kChunk, nFrames - pos);
-    ProcessChunk(inL + pos, inR + pos, wetL + pos, wetR + pos, n);
+    ProcessChunk(inL + pos, inR + pos, wetL + pos, wetR + pos, withDry ? dryL + pos : nullptr, withDry ? dryR + pos : nullptr, n);
   }
 }
 
-void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* wetL, float* wetR, int n)
+void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* wetL, float* wetR, float* dryL, float* dryR,
+                                int n)
 {
   // --- Derived data: recomputed when the settings changed, at most every kDesignInterval ---
   mSamplesSinceDerived += n;
@@ -261,14 +396,18 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* wetL,
     }
   }
 
-  // --- Early reflections ---
-  if (mEarlyOn)
-    mEarly.Process(mPreL.data(), mPreR.data(), mEarlyL.data(), mEarlyR.data(), n);
-  else
+  // --- Direct sound and early reflections, per capsule ---
+  float* earlyCap[kMaxCapsules];
+  float* directCap[kMaxCapsules];
+  for (int c = 0; c < kMaxCapsules; c++)
   {
-    std::fill(mEarlyL.begin(), mEarlyL.begin() + n, 0.f);
-    std::fill(mEarlyR.begin(), mEarlyR.begin() + n, 0.f);
+    earlyCap[c] = mEarlyCap[c].data();
+    directCap[c] = mDirectCap[c].data();
   }
+  mEarly.Process(inL, inR, mPreL.data(), mPreR.data(), earlyCap, dryL ? directCap : nullptr, n);
+  if (!mEarlyOn)
+    for (int c = 0; c < kMaxCapsules; c++)
+      std::fill(earlyCap[c], earlyCap[c] + n, 0.f);
 
   // --- Late input: delay to the mixing time, then diffusion ---
   // A mono source feeds both FDN inputs at -3 dB, so the injected energy is the same.
@@ -301,52 +440,120 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* wetL,
     mBufR[i] = r;
   }
 
-  // --- FDN (with crossfade from the previous network after an order change) ---
-  std::fill(wetL, wetL + n, 0.f);
-  std::fill(wetR, wetR + n, 0.f);
-  fdn.Process(mBufL.data(), mBufR.data(), wetL, wetR, n);
+  // --- FDN: one decorrelated output per capsule (crossfade from the previous network after an order change) ---
+  float* late[kMaxCapsules];
+  float* fade[kMaxCapsules];
+  for (int c = 0; c < kMaxCapsules; c++)
+  {
+    late[c] = mLate[c].data();
+    fade[c] = mFade[c].data();
+    std::fill(late[c], late[c] + n, 0.f);
+  }
+  fdn.Process(mBufL.data(), mBufR.data(), late, kMaxCapsules, n);
   if (mFadeRemaining > 0)
   {
-    std::fill(mFadeL.begin(), mFadeL.begin() + n, 0.f);
-    std::fill(mFadeR.begin(), mFadeR.begin() + n, 0.f);
+    for (int c = 0; c < kMaxCapsules; c++)
+      std::fill(fade[c], fade[c] + n, 0.f);
     static const float kSilence[kChunk] = {};
-    mFdn[1 - mActive].Process(kSilence, kSilence, mFadeL.data(), mFadeR.data(), n); // old tail, no new input
+    mFdn[1 - mActive].Process(kSilence, kSilence, fade, kMaxCapsules, n); // old tail, no new input
     for (int i = 0; i < n; i++)
     {
       const float t = 1.f - static_cast<float>(std::max(0, mFadeRemaining - i)) / mFadeLength;
       // Equal-power crossfade between the old and the new network.
       const float gNew = std::sin(t * 1.5707963f);
       const float gOld = std::cos(t * 1.5707963f);
-      wetL[i] = gNew * wetL[i] + gOld * mFadeL[i];
-      wetR[i] = gNew * wetR[i] + gOld * mFadeR[i];
+      for (int c = 0; c < kMaxCapsules; c++)
+        late[c][i] = gNew * late[c][i] + gOld * fade[c][i];
     }
     mFadeRemaining = std::max(0, mFadeRemaining - n);
   }
 
-  // --- Late gain, output all-pass, early reflections and width (mid/side) ---
+  // --- Late gain and output all-pass on each decorrelated output ---
   const float lateGainTarget = mLateOn ? static_cast<float>(mSmoothed.lateGain) : 0.f;
   const float lateStep = (lateGainTarget - mLateGain) / n;
+  for (int c = 0; c < kMaxCapsules; c++)
+  {
+    float g = mLateGain;
+    for (int i = 0; i < n; i++)
+    {
+      g += lateStep;
+      float v = late[c][i] * g;
+      for (auto& a : mOutAllpass[c])
+        v = a.Process(v);
+      late[c][i] = v;
+    }
+  }
+  mLateGain = lateGainTarget;
+
+  // --- Capsules: coherence mix of the late field (2 bands), early reflections,
+  //     then the array's mix to left and right, and width (mid/side) ---
+  float lowStep[kMaxCapsules][kMaxCapsules], highStep[kMaxCapsules][kMaxCapsules], mixStep[spatial::kNumOutputs][kMaxCapsules];
+  for (int a = 0; a < kMaxCapsules; a++)
+  {
+    for (int j = 0; j < kMaxCapsules; j++)
+    {
+      lowStep[a][j] = (static_cast<float>(mSmoothed.lateLow[a][j]) - mLateLow[a][j]) / n;
+      highStep[a][j] = (static_cast<float>(mSmoothed.lateHigh[a][j]) - mLateHigh[a][j]) / n;
+    }
+    for (int o = 0; o < spatial::kNumOutputs; o++)
+      mixStep[o][a] = (static_cast<float>(mSmoothed.mix[o][a]) - mMix[o][a]) / n;
+  }
+  mCrossoverCoef = static_cast<float>(1. - std::exp(-2. * kPi * mSmoothed.crossoverHz / mFs));
   const float earlyGainTarget = static_cast<float>(mSmoothed.earlyGain);
   const float earlyStep = (earlyGainTarget - mEarlyGain) / n;
   const float widthTarget = static_cast<float>(mSmoothed.width);
   const float widthStep = (widthTarget - mWidth) / n;
   for (int i = 0; i < n; i++)
   {
-    mLateGain += lateStep;
-    mEarlyGain += earlyStep;
-    float l = wetL[i] * mLateGain, r = wetR[i] * mLateGain;
-    for (int a = 0; a < 2; a++)
+    // Split each decorrelated output into a low and a high band (one-pole, sums back exactly).
+    float lo[kMaxCapsules], hi[kMaxCapsules];
+    for (int j = 0; j < kMaxCapsules; j++)
     {
-      l = mOutAllpassL[a].Process(l);
-      r = mOutAllpassR[a].Process(r);
+      mCrossoverState[j] += mCrossoverCoef * (late[j][i] - mCrossoverState[j]);
+      lo[j] = mCrossoverState[j];
+      hi[j] = late[j][i] - lo[j];
     }
-    l += mEarlyGain * mEarlyL[i];
-    r += mEarlyGain * mEarlyR[i];
+    mEarlyGain += earlyStep;
+    float out[spatial::kNumOutputs] = {};
+    float dry[spatial::kNumOutputs] = {};
+    for (int a = 0; a < kMaxCapsules; a++)
+    {
+      float v = mEarlyGain * earlyCap[a][i];
+      for (int j = 0; j <= a; j++) // the matrices are lower-triangular
+      {
+        mLateLow[a][j] += lowStep[a][j];
+        mLateHigh[a][j] += highStep[a][j];
+        v += mLateLow[a][j] * lo[j] + mLateHigh[a][j] * hi[j];
+      }
+      for (int o = 0; o < spatial::kNumOutputs; o++)
+      {
+        mMix[o][a] += mixStep[o][a];
+        out[o] += mMix[o][a] * v;
+        if (dryL)
+          dry[o] += mMix[o][a] * directCap[a][i];
+      }
+    }
     mWidth += widthStep;
-    const float mid = 0.5f * (l + r);
-    const float side = 0.5f * (l - r) * mWidth;
+    const float mid = 0.5f * (out[0] + out[1]);
+    const float side = 0.5f * (out[0] - out[1]) * mWidth;
     wetL[i] = mid + side;
     wetR[i] = mid - side;
+    if (dryL)
+    {
+      dryL[i] = dry[0];
+      dryR[i] = dry[1];
+    }
+  }
+  // Exact targets after the ramp (no drift).
+  for (int a = 0; a < kMaxCapsules; a++)
+  {
+    for (int j = 0; j < kMaxCapsules; j++)
+    {
+      mLateLow[a][j] = static_cast<float>(mSmoothed.lateLow[a][j]);
+      mLateHigh[a][j] = static_cast<float>(mSmoothed.lateHigh[a][j]);
+    }
+    for (int o = 0; o < spatial::kNumOutputs; o++)
+      mMix[o][a] = static_cast<float>(mSmoothed.mix[o][a]);
   }
 }
 

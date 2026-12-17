@@ -408,6 +408,7 @@ The offline renderer `vibereverb-render.exe` processes a WAV with a preset and w
 | Schroeder backward integration (EDC) | Schroeder 1965 | Published long ago |
 | RBJ biquad cookbook | Bristow-Johnson, 1990s | Freely published formulas |
 | Microphone patterns and arrays (A/B, XY, ORTF, NOS, Blumlein, Decca tree) | Blumlein 1931; ORTF 1960s; Decca 1950s | Recording techniques that are many decades old. Their simulation uses textbook geometry |
+| Diffuse-field coherence of two microphones (sin(kd)/kd; first-order patterns) and its synthesis by a Cholesky mix of decorrelated signals | Cook et al. 1955; textbook linear algebra | Published more than 70 years ago; standard mathematics |
 | Woodworth ITD | Woodworth 1938 | Published long ago |
 | Spherical head-shadow filter (one-pole/one-zero) | Rayleigh (rigid sphere); Brown & Duda 1998 | The 1998 paper is prior art for anything it discloses. See 13.2 for the related patents and how we stay clear of them |
 | Pinna multi-echo model | Batteau 1967; Brown & Duda 1998 (echo delay formula and coefficients) | Published 59 and 28 years ago: anything patented at that time has expired (20-year term), and the papers are prior art against later claims on what they disclose. **⚠ To verify:** that no later patent claims this specific combination as used here |
@@ -466,7 +467,7 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 
 Still open: whether the Standalone APP target ships in releases or only in development builds.
 
-### 15.1 Implementation notes (M1 and M2, 2026-12-17)
+### 15.1 Implementation notes (M1 to M3, 2026-12-17)
 
 These choices were made while building M1 and M2. They refine the plan above.
 
@@ -476,7 +477,10 @@ These choices were made while building M1 and M2. They refine the plan above.
 * **Late reverb level.** The late tail is calibrated against the room. An image-source model gives a diffuse energy of 4πc/V per second for a source of unit level at 1 m. The FDN's output is scaled to that value, with the pickup pattern's diffuse-field factor (1/3 for a cardioid) and the decay until the mixing time. The late input is delayed so that the FDN's first outputs arrive with the median order-2 reflection. The tests measure the late level within ±0.5 dB of the diffuse-field value.
 * **Reflection filters.** Each class uses 7 biquads (low shelf, 5 peaks, high shelf) instead of the 4 planned. The fit error is under 1 dB, or under 10 % of the attenuation for very absorbent pairs beyond −10 dB.
 * **Derived data on the audio thread.** The geometry, the image sources and the filter designs take a few microseconds. They are recomputed on the audio thread when the settings change, at most every 256 samples. The worker thread of §8.2 is kept for M7 (polygon visibility and the waterfall).
-* **Temporary pickup.** Until the arrays of M3, the listener is an ORTF pair: two cardioids 17 cm apart, at ±55°. The dry signal is not yet spatialized; that comes with M3 too.
+* **Pickup (M3).** The listener carries one of 7 stereo arrays (`src/spatial/MicArray.h`): A/B, XY, ORTF (default), NOS, Blumlein, Decca tree (3 capsules) and Mid-Side (decoded L = M + S, R = M − S). Choosing an array in the UI loads its usual spacing, angle and pattern; all three stay editable, and the pattern is continuous (p from 0 to 1). The Decca centre capsule has its own forward distance and level.
+* **Spatialized dry signal (M3).** The direct sound is rendered like an order-0 image: one tap per source and capsule, read from the input *before* the pre-delay. In normalized mode (Spatialization 0 %) the nearest capsule has no delay (taps shorter than one sample use linear interpolation) and the loudest output channel is at input level; the gain is normalized on the sum over the capsules of each output (pattern / distance), which also covers the Decca centre and Mid-Side decoding. Air absorption on the direct path is scaled by the spatialization amount, so the dry signal is untouched at 0 %. A *Dry signal* option selects *Raw input* for classic insert use.
+* **Late field per capsule (M3).** The FDN has 3 mutually orthogonal outputs (even lines, odd lines, and all lines with a third sign pattern). After the output all-passes, each output is split by a one-pole crossover; in each band a lower-triangular (Cholesky) mix gives the capsules the target coherence, and each capsule is scaled by its diffuse-field sensitivity. The coherence model is the coincident first-order formula times sin(kd)/kd (Cook et al. 1955) for spaced capsules, evaluated at kd = 0.5 below the crossover and at kd = π above it; the crossover sits at kd = 1 for the mean capsule spacing. Measured in the tests: XY cardioids 0.76 (target 0.75), Blumlein 0.02 (target 0), A/B omnis 1 m apart around 2 kHz 0.03 (target 0).
+* **Deferred from §6:** the high-frequency narrowing of omnis, separate patterns for the left/right and centre capsules, and the *Include direct path in wet* option (M4, Mix tab).
 
 ---
 

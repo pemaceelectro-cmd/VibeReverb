@@ -72,7 +72,12 @@ void Fdn::SetOrder(int order)
   // Signs and gains of the input/output vectors: each channel uses half the lines.
   mIoGain = static_cast<float>(1. / std::sqrt(n / 2.));
   for (int i = 0; i < kMaxOrder; i++)
+  {
     mSign[i] = ((i / 2) % 2) ? -1.f : 1.f;
+    // Orthogonal to the left (even) and right (odd) vectors: within each, the
+    // products of signs follow + - - + ..., which sums to zero.
+    mSign3[i] = ((i / 4) % 2) ? -1.f : 1.f;
+  }
 
   // Oscillator start phases spread over the circle.
   for (int i = 0; i < kMaxOrder; i++)
@@ -196,7 +201,7 @@ inline void Fdn::ApplyMatrix(float* v) const
   }
 }
 
-void Fdn::Process(const float* inL, const float* inR, float* outL, float* outR, int nFrames)
+void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOut, int nFrames)
 {
   const int n = mOrder;
   // Maximum glide speed: 1/16 sample per sample (a pitch change of about 6 %).
@@ -237,25 +242,31 @@ void Fdn::Process(const float* inL, const float* inR, float* outL, float* outR, 
         for (int i = 0; i < n; i++)
         {
           const float x = y[i];
-          const float out = sec.b0[i] * x + sec.z1[i];
-          sec.z1[i] = sec.b1[i] * x - sec.a1[i] * out + sec.z2[i];
-          sec.z2[i] = sec.b2[i] * x - sec.a2[i] * out;
-          y[i] = out;
+          const float yo = sec.b0[i] * x + sec.z1[i];
+          sec.z1[i] = sec.b1[i] * x - sec.a1[i] * yo + sec.z2[i];
+          sec.z2[i] = sec.b2[i] * x - sec.a2[i] * yo;
+          y[i] = yo;
         }
       }
       for (int i = 0; i < n; i++)
         y[i] *= mLineGain[i];
     }
 
-    // 3. Outputs: even lines to the left, odd lines to the right.
-    float l = 0.f, r = 0.f;
+    // 3. Outputs: even lines to the left, odd lines to the right, all lines to the third.
+    float l = 0.f, r = 0.f, cOut = 0.f;
     for (int i = 0; i < n; i += 2)
     {
       l += mSign[i] * y[i];
       r += mSign[i + 1] * y[i + 1];
     }
-    outL[s] += l * mIoGain;
-    outR[s] += r * mIoGain;
+    out[0][s] += l * mIoGain;
+    out[1][s] += r * mIoGain;
+    if (nOut > 2)
+    {
+      for (int i = 0; i < n; i++)
+        cOut += mSign3[i] * y[i];
+      out[2][s] += cOut * mIoGain * 0.70710678f; // N lines instead of N/2
+    }
 
     // 4. Feedback through the orthogonal matrix, plus the input.
     ApplyMatrix(y);

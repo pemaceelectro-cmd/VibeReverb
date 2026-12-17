@@ -13,17 +13,19 @@ It combines:
 
 ## Status
 
-Milestone **M2 (room and early reflections)**: the plug-in builds as VST3, CLAP and a standalone app.
+Milestone **M3 (microphones and stereo arrays)**: the plug-in builds as VST3, CLAP and a standalone app.
 
 * **Room** tab: a rectangular room on a plan view. You can drag the source, the listener and the walls, and type every value. The tab also sets the source and listener heights, the stereo source width, the listener direction, and the air temperature and humidity.
 * **Materials** tab: walls, ceiling and floor, each from a library of 16 materials or edited per band (12 absorption coefficients). The tab shows the room's RT60 per band (Eyring or Sabine, with ISO 9613-1 air absorption).
-* **Early reflections**: image sources up to order 2 (24 per source), filtered by the materials and the air, picked up by an ORTF pair.
-* **Late reverb**: a feedback delay network of 4 to 32 lines. Its delays, level and start time follow the room. Its decay is set on 12 movable bands, in *Physical* (from the room), *Manual* (drawn) or *Hybrid* (room × trim) mode.
+* **Microphones** tab: 7 stereo arrays (A/B, XY, ORTF, NOS, Blumlein, Decca tree, Mid-Side) with editable spacing, angle and polar pattern, drawn from above with their patterns.
+* **Spatialized dry signal**: the direct sound reaches each capsule with its own delay and pattern gain. At 0 % *Spatialization* it has no added latency and stays at input level; at 100 % it has the room's real distance delay and level. *Raw input* is available for classic insert use.
+* **Early reflections**: image sources up to order 2 (24 per source), filtered by the materials and the air, picked up by every capsule of the array.
+* **Late reverb**: a feedback delay network of 4 to 32 lines, with one decorrelated output per capsule mixed to the coherence of the chosen array. Its delays, level and start time follow the room. Its decay is set on 12 movable bands, in *Physical* (from the room), *Manual* (drawn) or *Hybrid* (room × trim) mode.
 * Every value can be typed with the keyboard.
 * **Presets** menu in the header: 7 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral), each in a Neutral, Warm or Bright version. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
-* CPU use at 48 kHz (early and late, stereo): about 2.9 % of one core with 16 lines, and 4.2 % with 32 lines.
+* CPU use at 48 kHz (early and late, stereo, ORTF): about 3.3 % of one core with 16 lines, and 4.6 % with 32 lines.
 
-Microphone arrays, the spatialized dry signal, EQs, surround and binaural come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+EQs, the Mix tab, surround and binaural come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 
@@ -59,6 +61,7 @@ The standalone app starts with its **input muted**, so a microphone cannot feed 
 | `src/state/` | Parameter table and state versioning |
 | `src/acoustics/` | Room geometry, materials, air absorption, image sources (no iPlug2 dependency) |
 | `src/dsp/` | Signal processing (no iPlug2 dependency) |
+| `src/spatial/` | Microphone capsules, arrays and diffuse-field coherence (no iPlug2 dependency) |
 | `src/ui/` | Theme and custom IGraphics controls |
 | `tests/` | DSP unit tests and CPU benchmark |
 | `docs/` | Architecture plan |

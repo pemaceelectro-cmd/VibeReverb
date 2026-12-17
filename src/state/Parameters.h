@@ -58,7 +58,16 @@ enum EParams
   kAbsCeilingFirst = kAbsWallsFirst + dsp::kNumDecayBands,
   kAbsFloorFirst = kAbsCeilingFirst + dsp::kNumDecayBands,
 
-  kNumParams = kAbsFloorFirst + dsp::kNumDecayBands
+  // --- Microphones and dry signal (M3) ---
+  kMicArray = kAbsFloorFirst + dsp::kNumDecayBands, // enum: A/B, XY, ORTF, NOS, Blumlein, Decca tree, Mid-Side
+  kMicSpacing,      // cm, between the left and right capsules
+  kMicAngle,        // degrees, between the left and right capsule axes
+  kMicPattern,      // polar pattern p: 1 omni ... 0.5 cardioid ... 0 figure-8
+  kMicCentreOffset, // cm, Decca tree centre capsule in front of the pair
+  kMicCentreLevel,  // dB, Decca tree centre capsule in L and R
+  kDryMode,         // enum: Spatialized, Raw input
+
+  kNumParams
 };
 
 /** First absorption parameter of each surface class (walls, ceiling, floor). */

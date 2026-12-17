@@ -1,9 +1,19 @@
-// VibeReverb - reverb engine: pre-delay, early reflections of the room (M2),
-// late reverb (FDN, M1), output all-pass and width.
+// VibeReverb - reverb engine: direct sound and early reflections of the room
+// picked up by a microphone array (M2, M3), late reverb (FDN, M1), output
+// all-pass, inter-capsule coherence and width.
 //
-//   in -> pre-delay -+-> early reflections (image sources, ORTF pair) ---------------+
-//                    |                                                               +-> wet
-//                    +-> late delay -> input diffusion -> FDN -> late gain -> all-pass +
+//   in ---------------------> direct sound, per capsule -----------------------> capsules -> L/R -> dry
+//    \-> pre-delay -+-> early reflections (image sources), per capsule ---------+
+//                   |                                                           +-> capsules -> L/R -> width -> wet
+//                   +-> late delay -> diffusion -> FDN (3 decorrelated outputs)  |
+//                        -> late gain -> all-pass -> coherence mix (2 bands) ----+
+//
+// Each capsule of the array gets the direct sound and the image sources with
+// its own delay and pattern gain, and one diffuse late signal whose coherence
+// with the other capsules follows the array geometry (spaced omnis decorrelate
+// above a frequency set by their spacing; coincident capsules stay partly
+// coherent at every frequency). The capsules are then mixed to left and right
+// by the array (pairs, Decca tree centre, Mid-Side decoding).
 //
 // The late reverb is calibrated against the room: it starts around the median
 // arrival of the order-2 reflections, its delay lines follow the mean free path,
@@ -22,6 +32,7 @@
 #include "dsp/DelayLine.h"
 #include "dsp/EarlyReflections.h"
 #include "dsp/Fdn.h"
+#include "spatial/MicArray.h"
 
 #include <array>
 #include <vector>
@@ -47,6 +58,9 @@ struct ReverbSettings
   // Room, positions and materials (room.scale is the "Size" control)
   acoustics::RoomSettings room;
   bool stereoSource = true;        // false: one centre source fed by (L + R) / 2
+
+  // Microphone array at the listening point
+  spatial::ArraySettings mics;
 
   // Mix
   double preDelayMs = 0.;
@@ -74,7 +88,16 @@ public:
   void SetSettings(const ReverbSettings& settings);
 
   /** Renders the wet signal (overwrites wetL/wetR). In-place use is allowed. */
-  void Process(const float* inL, const float* inR, float* wetL, float* wetR, int nFrames);
+  void Process(const float* inL, const float* inR, float* wetL, float* wetR, int nFrames)
+  {
+    Process(inL, inR, wetL, wetR, nullptr, nullptr, nFrames);
+  }
+
+  /**
+   * Renders the wet signal and the spatialized direct sound (dry), each in stereo.
+   * dryL/dryR may be null (the direct sound is then not rendered).
+   */
+  void Process(const float* inL, const float* inR, float* wetL, float* wetR, float* dryL, float* dryR, int nFrames);
 
   /** The current filter design and derived data (for tests and display). */
   const AttenuationDesign& GetDesign() const { return mDesign; }
@@ -85,6 +108,9 @@ public:
   const BandArray& GetTargetRt60() const { return mDerived.rt60; }
   double GetLateGain() const { return mDerived.lateGain; }
   double GetLateDelaySamples() const { return mDerived.lateDelay; }
+  /** Late-field coherence target between two capsules, below and above the crossover. */
+  double GetLateCoherence(int a, int b, bool high) const { return high ? mCohHigh[a][b] : mCohLow[a][b]; }
+  double GetCrossoverHz() const { return mDerived.crossoverHz; }
 
   /** Renders only the early or only the late part (for the tests). */
   void SetPartsEnabled(bool early, bool late) { mEarlyOn = early; mLateOn = late; }
@@ -100,9 +126,16 @@ private:
     double lateGain = 0.;    // linear, includes the room calibration and the Late level
     double earlyGain = 1.;
     double diffusion = 0.6, width = 1., modDepthMs = 0.25;
+    double crossoverHz = 500.; // coherence crossover
+    // Capsule mixes: late-field matrices (FDN output -> capsule, low and high band,
+    // diffuse sensitivity included) and capsule -> output gains.
+    double lateLow[kMaxCapsules][kMaxCapsules] {};
+    double lateHigh[kMaxCapsules][kMaxCapsules] {};
+    double mix[spatial::kNumOutputs][kMaxCapsules] {};
   };
 
-  void ProcessChunk(const float* inL, const float* inR, float* wetL, float* wetR, int n);
+  void ProcessChunk(const float* inL, const float* inR, float* wetL, float* wetR, float* dryL, float* dryR, int n);
+  void UpdateLateMatrices(const MicArray& array, double speedOfSound);
   void UpdateDerived(bool snap);
   void UpdateSmoothed(int n, bool snap);
   void Redesign(Fdn& fdn);
@@ -138,13 +171,23 @@ private:
   float mLateGain = 0.f;
 
   std::array<Allpass, 4> mDiffuseL, mDiffuseR;
-  std::array<Allpass, 2> mOutAllpassL, mOutAllpassR;
+  std::array<std::array<Allpass, 2>, kMaxCapsules> mOutAllpass;
   float mDiffusionGain = 0.f;
   float mWidth = 1.f;
   bool mEarlyOn = true, mLateOn = true;
 
+  // Late-field coherence and capsule mixes (current values, ramped per chunk).
+  float mLateLow[kMaxCapsules][kMaxCapsules] {};
+  float mLateHigh[kMaxCapsules][kMaxCapsules] {};
+  float mMix[spatial::kNumOutputs][kMaxCapsules] {};
+  float mCrossoverCoef = 0.f;
+  std::array<float, kMaxCapsules> mCrossoverState {};
+  double mCohLow[kMaxCapsules][kMaxCapsules] {};  // target coherences (for tests and display)
+  double mCohHigh[kMaxCapsules][kMaxCapsules] {};
+
   // Scratch buffers (allocated in Prepare).
-  std::vector<float> mPreL, mPreR, mBufL, mBufR, mFadeL, mFadeR, mEarlyL, mEarlyR;
+  std::vector<float> mPreL, mPreR, mBufL, mBufR;
+  std::array<std::vector<float>, kMaxCapsules> mLate, mFade, mEarlyCap, mDirectCap;
 };
 
 } // namespace vr::dsp
