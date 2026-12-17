@@ -77,7 +77,10 @@ enum EParams
   kDryEqFirst,
   kWetEqFirst = kDryEqFirst + 12 * 6,
 
-  kNumParams = kWetEqFirst + 12 * 6
+  // --- Header (M5) ---
+  kBypass = kWetEqFirst + 12 * 6, // bool: the input passes unprocessed (crossfaded)
+
+  kNumParams
 };
 
 /** Parameter of a field of an EQ band (wet: Wet EQ, else Dry EQ). */

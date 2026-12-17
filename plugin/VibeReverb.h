@@ -110,11 +110,6 @@ private:
   void RetargetEqEditor();
 #endif
 
-#if defined(APP_API)
-  // Standalone app only: a header button mutes the input (to stop microphone
-  // feedback into the speakers). The input is on at start.
-  std::atomic<bool> mAppInputEnabled { true };
-#endif
 
   // Equalizers: band solo requested by the UI (-1: none) and the analyzer taps
   // (post-EQ signal of each path), written by the audio thread.
@@ -145,7 +140,7 @@ private:
   vr::dsp::ReverbEngine mEngine;
   vr::dsp::ParametricEq mEq[2]; // Dry, Wet
   std::array<float, kChunk> mInL {}, mInR {}, mWetL {}, mWetR {}, mDryL {}, mDryR {};
-  vr::dsp::OnePoleSmoother mInputGain, mOutputGain, mDryGain, mWetGain;
+  vr::dsp::OnePoleSmoother mInputGain, mOutputGain, mDryGain, mWetGain, mBypassMix;
   IPeakAvgSender<2> mInputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };
   IPeakAvgSender<2> mOutputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };
 #endif

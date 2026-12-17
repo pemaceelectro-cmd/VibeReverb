@@ -220,6 +220,7 @@ vr::ParamHistory::Snapshot VibeReverb::TakeSnapshot() const
   vr::ParamHistory::Snapshot s(NParams());
   for (int i = 0; i < NParams(); i++)
     s[i] = GetParam(i)->GetNormalized();
+  s[vr::kBypass] = 0.; // bypass is not part of undo or A/B
   return s;
 }
 
@@ -228,7 +229,7 @@ void VibeReverb::ApplySnapshot(const vr::ParamHistory::Snapshot& s)
   mApplyingSnapshot = true;
   for (int i = 0; i < NParams() && i < static_cast<int>(s.size()); i++)
   {
-    if (GetParam(i)->GetNormalized() == s[i])
+    if (i == vr::kBypass || GetParam(i)->GetNormalized() == s[i])
       continue;
     BeginInformHostOfParamChangeFromUI(i);
     SendParameterValueFromUI(i, s[i]);
@@ -678,12 +679,11 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
                      }),
         hboxR(kMeterW + 16.f, 64.f));
 
-#if defined(APP_API)
-  place(new TextToggle(IRECT(), "Input off", "Input on",
-                       [this](bool on) { mAppInputEnabled = on; }, mAppInputEnabled.load()),
-        hboxR(kMeterW + 16.f + 64.f + 8.f, 72.f))
-    ->SetTooltip("Standalone only: mutes the input, for example to stop microphone feedback");
-#endif
+  auto* bypass = new TextToggle(IRECT(), "Bypass", "Bypassed", [this](bool on) { SetParamFromUI(vr::kBypass, on ? 1. : 0.); },
+                                 GetParam(vr::kBypass)->Bool());
+  bypass->SetStateFunc([this]() { return GetParam(vr::kBypass)->Bool(); });
+  place(bypass, hboxR(kMeterW + 16.f + 64.f + 8.f, 72.f))
+    ->SetTooltip("Bypass: the input passes through unprocessed (with a short fade, so no click)");
 
   // Keyboard: undo and redo while the UI has focus.
   pGraphics->SetKeyHandlerFunc([this](const IKeyPress& key, bool isUp) {
@@ -1176,8 +1176,9 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
 void VibeReverb::OnReset()
 {
   const double sr = GetSampleRate();
-  for (auto* s : { &mInputGain, &mOutputGain, &mDryGain, &mWetGain })
+  for (auto* s : { &mInputGain, &mOutputGain, &mDryGain, &mWetGain, &mBypassMix })
     s->SetTime(20., sr);
+  mBypassMix.Reset(GetParam(vr::kBypass)->Bool() ? 1. : 0.);
 
   mInputGain.Reset(DBToAmp(GetParam(vr::kInputGain)->Value()));
   mOutputGain.Reset(DBToAmp(GetParam(vr::kOutputGain)->Value()));
@@ -1215,11 +1216,7 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   settings.stereoSource = NInChansConnected() > 1;
   mEngine.SetSettings(settings);
 
-#if defined(APP_API)
-  const double inputEnable = mAppInputEnabled.load() ? 1. : 0.;
-#else
-  constexpr double inputEnable = 1.;
-#endif
+  mBypassMix.SetTarget(GetParam(vr::kBypass)->Bool() ? 1. : 0.);
 
   const int nIn = std::max(1, NInChansConnected());
   const bool rawDry = GetParam(vr::kDryMode)->Int() == 1; // classic insert use: the input, unprocessed
@@ -1239,7 +1236,7 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
     double inGain[kChunk];
     for (int s = 0; s < n; s++)
     {
-      inGain[s] = mInputGain.Process() * inputEnable;
+      inGain[s] = mInputGain.Process();
       const double l = inputs[0][pos + s] * inGain[s];
       const double r = nIn > 1 ? inputs[1][pos + s] * inGain[s] : l; // mono input feeds both sides
       mInL[s] = static_cast<float>(l);
@@ -1277,8 +1274,13 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
       const double dry = mDryGain.Process();
       const double wet = mWetGain.Process();
       const double out = mOutputGain.Process();
-      const double l = (dry * dryL[s] + wet * mWetL[s]) * out;
-      const double r = (dry * dryR[s] + wet * mWetR[s]) * out;
+      // Bypass crossfades to the input itself (no gain); the engine keeps
+      // running, so the reverb is ready when the bypass is switched off.
+      const double by = mBypassMix.Process();
+      const double inL = inputs[0][pos + s];
+      const double inR = nIn > 1 ? inputs[1][pos + s] : inL;
+      const double l = (1. - by) * (dry * dryL[s] + wet * mWetL[s]) * out + by * inL;
+      const double r = (1. - by) * (dry * dryR[s] + wet * mWetR[s]) * out + by * inR;
       if (nOut > 0) outputs[0][pos + s] = static_cast<sample>(l);
       if (nOut > 1) outputs[1][pos + s] = static_cast<sample>(r);
     }
@@ -1286,8 +1288,7 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 
   _mm_setcsr(savedCsr);
 
-  if (inputEnable > 0.)
-    mInputMeterSender.ProcessBlock(inputs, nFrames, kCtrlTagInputMeter, nIn);
+  mInputMeterSender.ProcessBlock(inputs, nFrames, kCtrlTagInputMeter, nIn);
   mOutputMeterSender.ProcessBlock(outputs, nFrames, kCtrlTagOutputMeter, std::min(nOut, 2));
 
   // CPU load: time spent over the duration of the block, smoothed.

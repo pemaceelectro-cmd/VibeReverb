@@ -131,6 +131,7 @@ void InitParameters(iplug::IPluginBase& plugin)
   plugin.GetParam(kDryMode)->InitEnum("Dry signal", 0, { "Spatialized", "Raw input" }, 0, "Mix");
 
   // --- Equalizers (M4) ---
+  plugin.GetParam(kBypass)->InitBool("Bypass", false, "", 0, "", "Off", "On");
   plugin.GetParam(kDirectInWet)->InitBool("Direct in wet", false, "", 0, "Mix", "Off", "On");
   for (int e = 0; e < 2; e++)
   {
