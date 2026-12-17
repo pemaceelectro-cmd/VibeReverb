@@ -449,7 +449,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   place(new TextToggle(IRECT(), "Input muted", "Input on",
                        [this](bool on) { mAppInputEnabled = on; }, mAppInputEnabled.load()),
         [header](const IRECT& b) { return header(b).GetFromRight(100.f).GetHShifted(-2.f * 140.f - 92.f).GetCentredInside(96.f, 28.f); })
-    ->SetTooltip("Standalone only: the input is muted at start to avoid microphone feedback");
+    ->SetTooltip("Standalone only: mutes the input, for example to stop microphone feedback");
 #endif
 
   // Separators under the header and the tabs, and above the knob strip.

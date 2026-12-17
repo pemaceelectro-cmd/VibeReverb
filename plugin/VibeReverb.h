@@ -82,9 +82,9 @@ private:
 #endif
 
 #if defined(APP_API)
-  // Standalone app only: the input starts muted so that a microphone cannot
-  // feed back into the speakers. A header button enables it.
-  std::atomic<bool> mAppInputEnabled { false };
+  // Standalone app only: a header button mutes the input (to stop microphone
+  // feedback into the speakers). The input is on at start.
+  std::atomic<bool> mAppInputEnabled { true };
 #endif
 
   // Share of the real-time budget used by ProcessBlock (smoothed), for the Engine page.

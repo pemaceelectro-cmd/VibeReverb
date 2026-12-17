@@ -51,7 +51,7 @@ build/vs2026/tests/Release/VibeReverbTests.exe --bench  # tests + CPU benchmark
 
 They check that the network is lossless without its filters, that it stays stable with random settings, the RT60 of every band at 44.1, 48 and 96 kHz, the attenuation and reflection filter designs, click-free order changes, air absorption, the Sabine and Eyring formulas, the image sources, the arrival time of the first reflection and the level of the late reverb. `--envelope` prints the energy envelope around the early/late transition. `ctest -C Release --test-dir build/vs2026` runs them too.
 
-The standalone app starts with its **input muted**, so a microphone cannot feed back into the speakers. Click *Input muted* in the header to enable it.
+In the standalone app, the *Input on* button in the header mutes the input, for example if a microphone feeds back into the speakers. The input is on at start.
 
 ## Repository layout
 
