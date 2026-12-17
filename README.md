@@ -13,7 +13,14 @@ It combines:
 
 ## Status
 
-Milestone **M5 (interface), in progress**: the plug-in builds as VST3, CLAP and a standalone app.
+**Version 1.0.0.** The plug-in builds as VST3, CLAP and a standalone app for Windows 10/11 (64-bit).
+
+* **Download:** the installer and the plug-in files are on the [Releases page](https://github.com/pemaceelectro-cmd/VibeReverb/releases).
+* **User guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
+* **Patents and third-party code:** [docs/PATENTS.md](docs/PATENTS.md).
+
+What it does:
+
 
 * **Room** tab: the room on a plan view, as a shoebox, a free polygon of up to 16 corners, or a church template (basilica with apse, Latin cross, rotunda, with a vault). You can drag the source, the listener, the walls and the polygon's corners, and type every value. Walls hide the reflections they block in an L- or cross-shaped room. The tab also sets the source and listener heights, the stereo source width, the listener direction, and the air temperature and humidity.
 * **Materials** tab: walls, ceiling and floor, each from a library of 22 materials or edited per band (12 absorption coefficients). The tab shows the room's RT60 per band (Eyring or Sabine, with ISO 9613-1 air absorption).
@@ -27,11 +34,11 @@ Milestone **M5 (interface), in progress**: the plug-in builds as VST3, CLAP and 
 * Every change is click-free (all values smoothed, structural changes crossfaded), and this is checked by tests.
 * Every value can be typed with the keyboard: click a number.
 * **Undo/redo** (Ctrl+Z, Ctrl+Y, 50 steps) and **A/B comparison** in the header, with previous/next preset buttons. The A/B slots are saved with the session.
-* **Presets** menu in the header: 7 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral), each in a Neutral, Warm or Bright version. The spaces are based on published measurements (for example Wigmore Hall and the Vienna Musikverein), and their decay is measured on the rendered reverb in the tests. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
+* **Presets** menu in the header: 30 presets, from 10 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral, Basilica, Baroque church, Rotunda), each in a Neutral, Warm or Bright version. The spaces are based on published data (for example Wigmore Hall, the Vienna Musikverein, the Roman basilicas and the Pantheon), and their decay is measured on the rendered reverb in the tests. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
 * **Visualize** tab: a 3D waterfall of the reverb's impulse response (drag to turn it, wheel to zoom), and the energy decay curve of each band with the measured T30, T20 and EDT next to the target. It is computed in the background, never on the audio thread.
 * CPU use at 48 kHz with 16 lines: about 2.9 % of one core in stereo, 4.4 % in 5.1, 5.8 % in 7.1 and 3.9 % in binaural.
 
-Release 1.0 (more presets, documentation, installer) is the next milestone. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 
@@ -45,6 +52,16 @@ cmake --build build/vs2026 --config Release --parallel
 ```
 
 The results are in `build/vs2026/out`: `VibeReverb.vst3`, `VibeReverb.clap` and `VibeReverb.exe` (standalone). To have the build copy the plug-ins into your user plug-in folders (`%LOCALAPPDATA%\Programs\Common\VST3` and `...\CLAP`), use the `vs2026-deploy` preset instead. You can also open `build/vs2026/VibeReverb.sln` in Visual Studio.
+
+### Installer
+
+The Windows installer is built with [Inno Setup 6](https://jrsoftware.org/isinfo.php) from `installer/VibeReverb.iss`, after a Release build:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\VibeReverb.iss
+```
+
+(or `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`, depending on how Inno Setup was installed). The result is `build/installer/VibeReverb-1.0.0-Setup.exe`.
 
 ### Tests
 

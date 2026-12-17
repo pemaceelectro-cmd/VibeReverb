@@ -543,20 +543,24 @@ TEST_CASE("Factory spaces have plausible decay times")
   using namespace vr::acoustics;
   // Expected mid-frequency RT60 ranges (s), from the published values the spaces
   // are based on (see FactoryPresets.h): living room, live room, scoring stage,
-  // Wigmore Hall, Musikverein (occupied), stone church, large cathedral.
-  static const double lo[] = { 0.40, 0.40, 1.1, 1.3, 1.8, 2.8, 4.8 };
-  static const double hi[] = { 0.60, 0.65, 1.5, 1.7, 2.2, 4.0, 6.5 };
+  // Wigmore Hall, Musikverein (occupied), stone church, large cathedral,
+  // basilica, Baroque Latin-cross church, rotunda (the Pantheon: model only).
+  static const double lo[] = { 0.40, 0.40, 1.1, 1.3, 1.8, 2.8, 4.8, 4.0, 3.0, 5.0 };
+  static const double hi[] = { 0.60, 0.65, 1.5, 1.7, 2.2, 4.0, 6.5, 7.0, 5.0, 12.0 };
+  static_assert(sizeof(lo) / sizeof(lo[0]) == std::tuple_size_v<std::decay_t<decltype(vr::FactorySpaces())>>);
   for (int i = 0; i < static_cast<int>(vr::FactorySpaces().size()); i++)
   {
     const auto& sp = vr::FactorySpaces()[i];
     RoomSettings r;
     r.width = sp.w; r.length = sp.l; r.height = sp.h;
+    r.shape.shape = sp.shape; r.shape.naveWidth = sp.naveWidth; r.shape.transeptWidth = sp.transeptWidth;
+    r.shape.rotundaSides = sp.sides; r.shape.vaultRise = sp.vaultRise;
     const BandArray freqs = DefaultBandFreqs();
     for (int surf = 0; surf < 3; surf++)
       r.absorption[surf] = MaterialAtBands(MaterialLibrary()[sp.material[surf]], freqs);
     const BandArray rt = PhysicalRt60(r, freqs);
     const double mid = std::sqrt(rt[6] * rt[7]);
-    std::printf("     %-13s %6.0f m3  RT60:", sp.name, sp.w * sp.l * sp.h);
+    std::printf("     %-14s %6.0f m3  RT60:", sp.name, MakeGeometry(r).Volume());
     for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
       std::printf(" %.2f", rt[k]);
     std::printf("  (mid %.2f s)\n", mid);
