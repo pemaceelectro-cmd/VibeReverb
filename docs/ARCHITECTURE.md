@@ -209,24 +209,25 @@ A *continuous* option exposes p directly. An optional high-frequency narrowing o
 | Format | Arrays (defaults, all editable: spacing, angle, pattern) |
 |---|---|
 | Stereo | A/B (spacing 0–3 m), XY (90°), ORTF (17 cm, 110°), NOS (30 cm, 90°), Blumlein (fig-8, 90°), Decca tree (L/R 2 m, C 1.5 m forward, C feeds L/R at −3 dB), Mid-Side (decoded) |
-| 5.1 | **Surround tree** (default): Decca-style front L/C/R plus rear omni or cardioid pair (spacing and offset adjustable). LFE = low-passed sum (120 Hz), level adjustable, off by default |
-| 7.1 | Surround tree plus a side pair (Ls/Rs) and a rear pair (Lrs/Rrs) |
+| 5.1 | **Surround tree**: Decca tree of omnis in front (L/R 2 m apart, C 1.5 m forward) plus a rear pair 2.4 m apart, 3 m behind, facing the back corners (±150°), cardioid by default. LFE = low-passed mean of the main channels (Linkwitz-Riley 24 dB/oct, 120 Hz), level adjustable, off by default |
+| 7.1 | Surround tree plus a side pair (Lss/Rss, 3.2 m apart, half-way back, facing ±90°); channel order L R C LFE Lrs Rrs Lss Rss (the VST3 7.1 layout) |
 | Binaural | Head model (§6.4) |
 
 **Early reflections.** Each capsule receives each image with its **own delay** (from the capsule position) and its **own gain** (from the pattern at the arrival angle). Capsules share the per-class reflection filters, which are applied after the per-capsule tap sums.
 
 **Late field.** Each capsule gets one decorrelated FDN output (§5.6). Its level is scaled by the capsule's **diffuse-field sensitivity** (√(p² + (1−p)²/3)). Coherence between capsules follows the array geometry.
 
-**Output format selection.** The output format (Stereo / 5.1 / 7.1 / Binaural) is a **user parameter**. It is not inferred from the host track, as requested. The plugin declares channel I/O `1-2 2-2 1-6 2-6 1-8 2-8`. If the host bus has fewer channels than the chosen format, the plugin folds down with ITU-R BS.775 coefficients and shows a warning in the header.
+**Output format selection.** The output format (Stereo / 5.1 / 7.1 / Binaural) is a **user parameter**. It is not inferred from the host track, as requested. The plugin declares channel I/O `1-2 2-2 1-6 2-6 1-8 2-8 6-6 8-8` (a 5.1 or 7.1 input is down-mixed to a stereo source). If the host bus has fewer channels than the chosen format, the plugin folds down with ITU-R BS.775 coefficients (7.1 → 5.1: rear and side pairs at −3 dB each; 5.1 → 2.0: C and surrounds at −3 dB, LFE left out) and shows a warning on the Microphones and Mix tabs (the header has no room left at 800 px). The standalone app stays stereo: surround formats fold down there.
 
 ### 6.4 Binaural head model (public-domain building blocks)
 
 * **ITD.** Woodworth's spherical-head formula (1938): `τ(θ) = (a/c)·(θ + sin θ)`, with head radius *a* (default 8.75 cm, adjustable).
 * **ILD and head shadow.** The one-pole/one-zero spherical head-shadow filter published by Brown & Duda (1998), using only the spherical-head part. It approximates Rayleigh's rigid-sphere solution.
-* **Shoulder/torso echo** (optional, on by default). A single delayed and low-passed reflection whose delay depends on elevation.
+* **Shoulder/torso echo** (optional, on by default). A single delayed and low-passed reflection whose delay depends on elevation: delay 2h·sin φ with h = 0.17 m × (a / 8.75 cm), gain 0.35·sin φ for sources above the ears (φ > 0), fed to the low-passed part of the ear. This is our own simple geometric approximation, not the Brown & Duda torso model.
 * **Pinna model (optional, off by default): multi-echo model.** The pinna is simulated by a small number of short echoes (5 by default) added to the direct ear signal, following the reflection model of Batteau (1967) as parametrized by Brown & Duda (1998). Each echo *n* has a fixed reflection coefficient ρₙ and a delay `τₙ(θ, φ) = Aₙ·cos(θ/2)·sin(Dₙ·(90° − φ)) + Bₙ` (θ azimuth, φ elevation), read with fractional delays. These echoes create elevation-dependent spectral notches, which are the main elevation cue. A *Pinna size* parameter scales all delays (and so all notch frequencies), and a *Pinna amount* parameter sets the echo level. Cost: 5 taps per ear per image, so it is applied to the direct path and the first-order images only.
 * **Not included (deliberately):** any **front/back asymmetry filter or 'tilt factor'**, any **notch-frequency tracks fitted to measured HRTFs** (polynomial notch contours), any **near-field compensation**, and any ray-traced or non-spherical head geometry (see §13.2).
-* **Late reverb in binaural.** Two decorrelated FDN outputs. Their coherence follows the diffuse-field interaural coherence of a rigid sphere, approximated by a frequency-dependent mix (high coherence below ~400 Hz, low above ~1.5 kHz).
+* **Implementation (M6).** Each ear is two "capsules" at the centre of the head, delayed by the Woodworth path offset (ears at ±100°): a low part with gain 1 and a high part with gain α(θ) = 1.05 + 0.95·cos(θ/150° · 180°). Since the head-shadow filter H = LP + α·HP is linear in α, the ear output is high + LP(low − high), with a one-pole LP at 2c/a: one filter per ear for every image. Pinna echoes use the published Table I (ρ = 0.5, −1, 0.5, −0.25, 0.25; A = 1, 5, 5, 5, 5; B = 2, 4, 7, 11, 13; D = 1, 0.5, 0.5, 0.5, 0.5; delays in samples at 44.1 kHz, rescaled to the sample rate), azimuth folded to the front half.
+* **Late reverb in binaural.** Two decorrelated FDN outputs, one per ear (both parts of an ear share it). Their coherence follows the diffuse-field coherence of two capsules at the ear positions (sin(kd)/kd), not yet the rigid-sphere curve; the frequency-dependent mix (high coherence below ~400 Hz, low above ~1.5 kHz) is left for later.
 
 ---
 
@@ -410,6 +411,8 @@ The offline renderer `vibereverb-render.exe` processes a WAV with a preset and w
 | Microphone patterns and arrays (A/B, XY, ORTF, NOS, Blumlein, Decca tree) | Blumlein 1931; ORTF 1960s; Decca 1950s | Recording techniques that are many decades old. Their simulation uses textbook geometry |
 | Diffuse-field coherence of two microphones (sin(kd)/kd; first-order patterns) and its synthesis by a Cholesky mix of decorrelated signals | Cook et al. 1955; textbook linear algebra | Published more than 70 years ago; standard mathematics |
 | Woodworth ITD | Woodworth 1938 | Published long ago |
+| Surround tree, fold-down and LFE | Decca tree (1950s) with rear/side capsules (Fukada et al., OCT and Hamasaki arrangements of the 1990s use other layouts); ITU-R BS.775 (1992–2012); Linkwitz-Riley 1976 | Textbook microphone geometry, a published standard's down-mix coefficients and a classic crossover filter. We use plain omni/cardioid capsules at user positions: no specific patented array layout |
+| Torso echo | Own approximation (one delayed tap, gain and delay from elevation) | Generic geometry; deliberately not the Brown & Duda torso model nor any patented torso component |
 | Spherical head-shadow filter (one-pole/one-zero) | Rayleigh (rigid sphere); Brown & Duda 1998 | The 1998 paper is prior art for anything it discloses. See 13.2 for the related patents and how we stay clear of them |
 | Pinna multi-echo model | Batteau 1967; Brown & Duda 1998 (echo delay formula and coefficients) | Published 59 and 28 years ago: anything patented at that time has expired (20-year term), and the papers are prior art against later claims on what they disclose. **⚠ To verify:** that no later patent claims this specific combination as used here |
 
@@ -467,7 +470,7 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 
 Still open: whether the Standalone APP target ships in releases or only in development builds.
 
-### 15.1 Implementation notes (M1 to M5, 2026-12-17)
+### 15.1 Implementation notes (M1 to M6, 2026-12-17)
 
 These choices were made while building M1 and M2. They refine the plan above.
 
@@ -509,6 +512,7 @@ These choices were made while building M1 and M2. They refine the plan above.
 
   The halls are set occupied (audience on the floor), as they are heard in concert. A shoebox has one material per surface class, so six composite materials were added to the library (hall walls with windows and balconies, treated studio walls, a floor with pews, open arcades and chapels, a furnished floor, an audience with aisles). They stand for a whole real surface and were fitted to the published values. Before this change the bass decay was far too long (cathedral 13 s at 125 Hz, church 6.4 s) because no surface absorbed low frequencies, and the hall was 1.9 s instead of about 2 s with the wrong dimensions.
 * **Mock-ups (M5).** A canvas of the 8 tabs at 900×650 is the design review of §9.1b; the UI work after the header waits for its approval.
+* **Surround and binaural (M6).** An `Output format` parameter (Stereo, 5.1, 7.1, Binaural) chooses the array; the Microphones tab shows the matching panel (stereo array, surround tree, or head and pinna). The engine renders up to 8 channels: the FDN has 7 decorrelated outputs (Walsh sign patterns), and only the capsules and late channels in use are processed (CPU at 48 kHz, 16 lines: stereo ≈ 4 %, 5.1 ≈ 7.7 %, 7.1 ≈ 9.7 %, binaural ≈ 5.9 %, with pinna ≈ 6.5 %). The Dry and Wet EQs run once per channel pair with the same settings; the analyzer shows the front pair. The Mix tab shows a peak meter per output channel. Tests: surround routing, 7 decorrelated FDN outputs, binaural ITD (29 samples at 90°, as predicted) and ILD (within 3 dB of the model at 10 kHz), pinna notches (35 dB deep with pinna, none without), BS.775 fold-down and the LFE low-pass. CLAP: iPlug2 declares 6- and 8-channel ports with no port type, so a CLAP host may not recognize them as 5.1/7.1 (VST3 declares 5.1 and 7.1 properly).
 
 ---
 
@@ -524,6 +528,8 @@ These choices were made while building M1 and M2. They refine the plan above.
 * K. Prawda, V. Välimäki & S. J. Schlecht, "Improved reverberation time control for feedback delay networks", DAFx, 2019.
 * M. R. Schroeder, "New method of measuring reverberation time", JASA, 1965.
 * R. S. Woodworth, *Experimental Psychology*, 1938.
+* ITU-R BS.775, "Multichannel stereophonic sound system with and without accompanying picture".
+* S. H. Linkwitz, "Active crossover networks for noncoincident drivers", JAES, 1976.
 * D. W. Batteau, "The role of the pinna in human localization", Proc. Royal Society B, 1967.
 * C. P. Brown & R. O. Duda, "A structural model for binaural sound synthesis", IEEE TSAP, 1998.
 * ISO 9613-1:1993, attenuation of sound during propagation outdoors (atmospheric absorption).

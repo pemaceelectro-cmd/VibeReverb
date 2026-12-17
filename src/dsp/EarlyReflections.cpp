@@ -10,6 +10,29 @@ namespace vr::dsp {
 
 using namespace vr::acoustics;
 
+namespace {
+
+// Pinna model of Brown and Duda (1998), table I: events 2 to 6 (event 1 is the
+// direct sound). Delay of event n, in samples at 44.1 kHz:
+//     tau_n = A_n cos(theta / 2) sin(D_n (90 - phi)) + B_n
+// theta: azimuth folded to [-90, 90] degrees (front and back alike), phi: elevation.
+// D_n is the one individual parameter of the model; the published values are used.
+struct PinnaEvent { double rho, A, B, D; };
+constexpr PinnaEvent kPinna[EarlyReflections::kPinnaEchoes] = {
+  { 0.5, 1., 2., 1. }, { -1., 5., 4., 0.5 }, { 0.5, 5., 7., 0.5 }, { -0.25, 5., 11., 0.5 }, { 0.25, 5., 13., 0.5 },
+};
+constexpr double kPinnaRate = 44100.;
+
+// Shoulder/torso echo: a reflection from a horizontal shoulder plane below the
+// ears, heard for sources above the horizon. Path difference 2 h sin(phi);
+// h scales with the head (0.17 m for the default 8.75 cm radius).
+constexpr double kShoulderDropPerRadius = 0.17 / 0.0875;
+constexpr double kShoulderReflection = 0.35;
+
+constexpr double kDeg = 180. / 3.14159265358979323846;
+
+} // namespace
+
 void EarlyReflections::Prepare(double sampleRate, double maxDelayS)
 {
   mFs = sampleRate;
@@ -83,10 +106,12 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
     {
       const Vec3 toSource = sources[s] - caps[k].position;
       const double dist = std::max(0.05, toSource.Length());
-      d0 = std::min(d0, dist);
-      const double gain = std::abs(caps[k].GainFor(toSource * (1. / dist))) / dist;
+      const Vec3 dir = toSource * (1. / dist);
+      d0 = std::min(d0, std::max(0.05, caps[k].PathFrom(dist, dir)));
+      const double gain = std::abs(caps[k].GainFor(dir)) / dist;
+      // Level at low frequency: the head-shadow low-pass passes it whole.
       for (int o = 0; o < spatial::kNumOutputs; o++)
-        outSum[o] += std::abs(mArray.mix[o][k]) * gain;
+        outSum[o] += std::abs(mArray.mix[o][k] + mArray.mixLp[o][k]) * gain;
     }
     for (double v : outSum)
       loudest = std::max(loudest, v);
@@ -125,8 +150,9 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
     {
       const Vec3 toSource = sources[s] - caps[k].position;
       const double dist = std::max(0.05, toSource.Length());
+      const Vec3 dir = toSource * (1. / dist);
       const bool live = used && k < nCaps;
-      setTap(mDirectTaps[s][k], dist, live ? info.commonGain * caps[k].GainFor(toSource * (1. / dist)) / dist : 0., 0.f);
+      setTap(mDirectTaps[s][k], caps[k].PathFrom(dist, dir), live ? info.commonGain * caps[k].GainFor(dir) / dist : 0., 0.f);
       if (live)
       {
         directDistSum += dist;
@@ -142,11 +168,12 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
       {
         const Vec3 toImage = img.position - caps[k].position;
         const double dist = std::max(0.05, toImage.Length());
+        const Vec3 dir = toImage * (1. / dist);
         const bool live = used && k < nCaps;
         Tap& tap = mTaps[s][i * kMaxCapsules + k];
         tap.cls = img.reflectionClass;
         tap.capsule = k;
-        setTap(tap, dist, live ? info.commonGain * caps[k].GainFor(toImage * (1. / dist)) / dist : 0., 1.f);
+        setTap(tap, caps[k].PathFrom(dist, dir), live ? info.commonGain * caps[k].GainFor(dir) / dist : 0., 1.f);
         if (live)
         {
           classDist[img.reflectionClass] += dist;
@@ -157,6 +184,70 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
         order2Times[n2++] = (img.position - g.listener).Length() / c;
     }
   }
+  // Binaural extras: torso and pinna echoes of the direct sound and first-order images.
+  {
+    const bool binaural = mArray.format == spatial::OutputFormat::Binaural;
+    const Vec3 front = HeadingVector(g.yawDeg);
+    const Vec3 right = HeadingVector(g.yawDeg + 90.);
+    const double radius = std::clamp(mics.headRadiusM, 0.05, 0.15);
+    const double shoulder = kShoulderDropPerRadius * radius;
+    const double pinnaScale = std::clamp(mics.pinnaSize, 0.5, 2.) * c / kPinnaRate; // samples at 44.1 kHz -> metres
+    const double pinnaAmount = mics.pinna ? std::clamp(mics.pinnaAmount, 0., 1.) : 0.;
+    const double torso = mics.torsoEcho ? kShoulderReflection : 0.;
+    for (int s = 0; s < kNumSources; s++)
+    {
+      const auto images = ComputeImageSources(sources[s], g.w, g.l, g.h);
+      // Head source 0: the direct sound; 1..6: the first-order images.
+      int imageOf[kHeadSources] = { -1, -1, -1, -1, -1, -1, -1 };
+      for (int i = 0, h = 1; i < kNumImages && h < kHeadSources; i++)
+        if (images[i].order == 1)
+          imageOf[h++] = i;
+      for (int h = 0; h < kHeadSources; h++)
+      {
+        const bool isDirect = h == 0;
+        const bool used = binaural && s < nSources && (isDirect || imageOf[h] >= 0);
+        const Vec3 pos = isDirect ? sources[s] : (imageOf[h] >= 0 ? images[imageOf[h]].position : sources[s]);
+        const int cls = isDirect ? -1 : (imageOf[h] >= 0 ? images[imageOf[h]].reflectionClass : 0);
+        const Vec3 toPos = pos - g.listener;
+        const double dist = std::max(0.05, toPos.Length());
+        const Vec3 dir = toPos * (1. / dist);
+        const double phi = std::asin(std::clamp(dir.z, -1., 1.)) * kDeg;
+        double theta = std::atan2(dir.Dot(right), dir.Dot(front)) * kDeg;
+        if (theta > 90.) theta = 180. - theta;
+        if (theta < -90.) theta = -180. - theta;
+        for (int ear = 0; ear < 2; ear++)
+        {
+          const Capsule& low = caps[std::min(2 * ear, kMaxCapsules - 1)];
+          const Capsule& high = caps[std::min(2 * ear + 1, kMaxCapsules - 1)];
+          const double path = used ? low.PathFrom(dist, dir) : dist;
+          const double g0 = used ? info.commonGain / dist : 0.;
+          const double alpha = used ? high.GainFor(dir) : 0.;
+          Tap* taps = &mHeadTaps[s][(h * 2 + ear) * kHeadTapsPerEar];
+          const float minDelay = isDirect ? 0.f : 1.f;
+          // Torso: low-passed (low part of the ear only), sources above the horizon.
+          const double up = std::max(0., std::sin(phi / kDeg));
+          taps[0].cls = cls;
+          taps[0].capsule = 2 * ear;
+          setTap(taps[0], path + 2. * shoulder * up, g0 * torso * up, minDelay);
+          for (int n = 0; n < kPinnaEchoes; n++)
+          {
+            const PinnaEvent& e = kPinna[n];
+            const double tau = e.A * std::cos(0.5 * theta / kDeg) * std::sin(e.D * (90. - phi) / kDeg) + e.B;
+            const double extra = std::max(0., tau) * pinnaScale;
+            const double rho = e.rho * pinnaAmount;
+            for (int part = 0; part < 2; part++)
+            {
+              Tap& t = taps[1 + 2 * n + part];
+              t.cls = cls;
+              t.capsule = 2 * ear + part;
+              setTap(t, path + extra, g0 * rho * (part == 0 ? 1. : alpha), minDelay);
+            }
+          }
+        }
+      }
+    }
+  }
+
   std::sort(order2Times, order2Times + n2);
   info.mixingTimeS = n2 > 0 ? order2Times[n2 / 2] : 0.;
 
@@ -301,6 +392,23 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
     }
     for (Tap& tap : mTaps[s])
       RenderTap(line, tap, mBus[tap.cls][tap.capsule], n);
+    for (Tap& tap : mHeadTaps[s])
+    {
+      if (tap.cls >= 0)
+      {
+        RenderTap(line, tap, mBus[tap.cls][tap.capsule], n);
+      }
+      else if (direct)
+      {
+        RenderTap(directLine, tap, direct[tap.capsule], n);
+      }
+      else
+      {
+        tap.delay = tap.targetDelay = tap.nextDelay;
+        tap.gain = tap.targetGain = tap.nextGain;
+        tap.progress = 1.f;
+      }
+    }
     for (int k = 0; k < kMaxCapsules; k++)
     {
       Tap& tap = mDirectTaps[s][k];
@@ -383,10 +491,15 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
 
   // Capsules of a previous, larger array have faded out: stop processing them.
   bool extraBusy = false;
+  auto busy = [&](const Tap& tap) {
+    return tap.capsule >= mArray.count && (tap.gain != 0.f || tap.targetGain != 0.f || tap.nextGain != 0.f);
+  };
   for (const auto& taps : mTaps)
     for (const Tap& tap : taps)
-      if (tap.capsule >= mArray.count && (tap.gain != 0.f || tap.targetGain != 0.f || tap.nextGain != 0.f))
-        extraBusy = true;
+      extraBusy = extraBusy || busy(tap);
+  for (const auto& taps : mHeadTaps)
+    for (const Tap& tap : taps)
+      extraBusy = extraBusy || busy(tap);
   if (mLiveCapsules > mArray.count && !extraBusy)
   {
     for (int k = mArray.count; k < mLiveCapsules; k++)

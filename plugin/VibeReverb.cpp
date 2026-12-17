@@ -123,6 +123,19 @@ vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
   m.pattern = value(vr::kMicPattern);
   m.centreOffsetM = value(vr::kMicCentreOffset) / 100.;
   m.centreLevelDb = value(vr::kMicCentreLevel);
+  m.format = static_cast<vr::spatial::OutputFormat>(std::clamp(GetParam(vr::kOutputFormat)->Int(), 0, vr::spatial::kNumOutputFormats - 1));
+  m.frontSpacingM = value(vr::kSurFrontSpacing) / 100.;
+  m.frontCentreM = value(vr::kSurCentreForward) / 100.;
+  m.sideSpacingM = value(vr::kSurSideSpacing) / 100.;
+  m.rearSpacingM = value(vr::kSurRearSpacing) / 100.;
+  m.rearDistanceM = value(vr::kSurRearDistance) / 100.;
+  m.rearPattern = value(vr::kSurRearPattern);
+  m.rearAngleDeg = value(vr::kSurRearAngle);
+  m.headRadiusM = value(vr::kHeadRadius) / 100.;
+  m.torsoEcho = GetParam(vr::kTorsoEcho)->Bool();
+  m.pinna = GetParam(vr::kPinna)->Bool();
+  m.pinnaSize = value(vr::kPinnaSize) / 100.;
+  m.pinnaAmount = value(vr::kPinnaAmount) / 100.;
   return rs;
 }
 
@@ -425,6 +438,56 @@ void VibeReverb::SelectPage(int index)
   for (int i = 0; i < static_cast<int>(mPages.size()); i++)
     for (IControl* pControl : mPages[i])
       pControl->Hide(i != index);
+  mShownFormat = -1;
+  UpdateFormatPanels();
+}
+
+void VibeReverb::UpdateFormatPanels()
+{
+  const int format = GetParam(vr::kOutputFormat)->Int();
+  if (format == mShownFormat)
+    return;
+  mShownFormat = format;
+  const bool onPage = mSelectedPage == kMicsPageIndex;
+  for (auto& [pControl, mask] : mFormatControls)
+    pControl->Hide(!onPage || !(mask & (1 << format)));
+  if (IGraphics* pUI = GetUI())
+    pUI->SetAllControlsDirty();
+}
+
+std::pair<std::string, std::string> VibeReverb::FoldDownWarning() const
+{
+  if (!mFoldDown.load())
+    return {};
+  const int n = mOutChannels.load();
+  static const char* formatNames[] = { "stereo", "5.1", "7.1", "binaural" };
+  const char* format = formatNames[std::clamp(GetParam(vr::kOutputFormat)->Int(), 0, 3)];
+  char shortText[32], tip[200];
+  std::snprintf(shortText, sizeof(shortText), n >= 6 ? "Folded to 5.1" : (n == 1 ? "Folded to mono" : "Folded to stereo"));
+  std::snprintf(tip, sizeof(tip),
+                "The host track has %d channel%s: the %s output is folded down (ITU-R BS.775). "
+                "Use a %s track to hear every channel.", n, n > 1 ? "s" : "", format,
+                GetParam(vr::kOutputFormat)->Int() == 2 ? "7.1" : (GetParam(vr::kOutputFormat)->Int() == 1 ? "5.1" : "stereo"));
+  return { shortText, tip };
+}
+
+std::vector<std::string> VibeReverb::OutputChannelNames() const
+{
+  static const char* names71[] = { "L", "R", "C", "LFE", "Lrs", "Rrs", "Lss", "Rss" };
+  static const char* names51[] = { "L", "R", "C", "LFE", "Ls", "Rs" };
+  const int format = GetParam(vr::kOutputFormat)->Int();
+  const int formatCh = vr::spatial::FormatChannels(static_cast<vr::spatial::OutputFormat>(format));
+  const int n = std::min(formatCh, std::max(1, mOutChannels.load()));
+  std::vector<std::string> out;
+  if (n <= 2)
+  {
+    out = { "L", "R" };
+    out.resize(n);
+    return out;
+  }
+  for (int i = 0; i < n; i++)
+    out.emplace_back(formatCh == 8 ? names71[i] : names51[i]);
+  return out;
 }
 
 void VibeReverb::SetParamFromUI(int paramIdx, double value)
@@ -903,12 +966,26 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     }
   }
 
-  // Microphones page: array diagram on the left, settings on the right.
+  // Microphones page: array diagram on the left, settings on the right. The
+  // panel depends on the output format: stereo array, surround tree or head.
   {
     auto& page = mPages[kMicsPage];
     static constexpr float kPanelW = 300.f;
+    constexpr int kStereo = 1 << 0, k51 = 1 << 1, k71 = 1 << 2, kBin = 1 << 3, kSur = k51 | k71;
+    mFormatControls.clear();
+    auto forFormats = [&](int mask, size_t from) {
+      for (size_t i = from; i < page.size(); i++)
+        mFormatControls.emplace_back(page[i], mask);
+    };
     page.push_back(place(new ArrayView(IRECT(), [this]() { return CurrentMicArray(false); },
                                        [this]() {
+                                         switch (GetParam(vr::kOutputFormat)->Int())
+                                         {
+                                           case 1: return std::string("5.1 surround tree: Decca tree of omnis in front, cardioids facing the back corners");
+                                           case 2: return std::string("7.1 surround tree: Decca tree in front, side pair half-way back, rear pair facing the corners");
+                                           case 3: return std::string("Binaural: spherical head (Brown and Duda, 1998); listen on headphones");
+                                           default: break;
+                                         }
                                          const auto t = static_cast<vr::spatial::ArrayType>(GetParam(vr::kMicArray)->Int());
                                          return std::string(vr::spatial::GetArrayDefaults(t).description);
                                        }),
@@ -917,7 +994,44 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     auto at = [content](int row) {
       return [content, row](const IRECT& b) { return content(b).GetFromRight(kPanelW).GetFromTop(26.f).GetVShifted(row * 30.f); };
     };
-    sectionTitle(page, "Array", at(0));
+    auto half = [at](int row, int side) {
+      return [at, row, side](const IRECT& b) { return at(row)(b).SubRectHorizontal(2, side).GetReducedFromRight(side == 0 ? 8.f : 0.f); };
+    };
+    // Pattern row: a menu of the standard patterns, and the value itself (continuous).
+    auto patternRow = [&](int param, int row, const char* tip) {
+      std::vector<std::string> patternNames;
+      for (const auto& p : vr::spatial::StandardPatterns())
+        patternNames.emplace_back(p.name);
+      page.push_back(place(new ITextControl(IRECT(), "Pattern", th::Body(), COLOR_TRANSPARENT),
+                           [at, row](const IRECT& b) { return at(row)(b).GetFromLeft(80.f); }));
+      auto* menu = new ActionMenu(IRECT(), "Pattern", patternNames,
+                                  [this, param](int i) { SetParamFromUI(param, vr::spatial::StandardPatterns()[i].p); });
+      menu->SetLabelFunc([this, param]() {
+        const double p = GetParam(param)->Value();
+        for (const auto& sp : vr::spatial::StandardPatterns())
+          if (std::abs(p - sp.p) < 0.005)
+            return std::string(sp.name);
+        return std::string("Custom");
+      });
+      menu->SetTooltip(tip);
+      page.push_back(place(menu, [at, row](const IRECT& b) { return at(row)(b).GetReducedFromLeft(84.f).GetReducedFromRight(84.f); }));
+      page.push_back(place(new ValueField(IRECT(), param), [at, row](const IRECT& b) { return at(row)(b).GetFromRight(80.f); }));
+      page.back()->SetTooltip("Pattern value p: 1 omni, 0.5 cardioid, 0 figure-8 (gain = p + (1 - p) cos angle)");
+    };
+    auto halfField = [&](const char* label, int param, int row, int side) {
+      page.push_back(place(new ITextControl(IRECT(), label, th::Body(), COLOR_TRANSPARENT),
+                           [half, row, side](const IRECT& b) { return half(row, side)(b).GetReducedFromRight(72.f); }));
+      page.push_back(place(new ValueField(IRECT(), param, true), [half, row, side](const IRECT& b) { return half(row, side)(b).GetFromRight(70.f); }));
+    };
+
+    // Common: the output format.
+    page.push_back(place(new EnumMenu(IRECT(), vr::kOutputFormat, "Output", true), half(0, 0)));
+    page.back()->SetTooltip("Output format: stereo, 5.1 or 7.1 surround (the host track must have as many channels), or binaural for headphones");
+    page.push_back(place(new WarningBadge(IRECT(), [this]() { return FoldDownWarning(); }), half(0, 1)));
+
+    // --- Stereo ---
+    size_t from = page.size();
+    sectionTitle(page, "Array", at(1));
     std::vector<std::string> arrayNames;
     for (int i = 0; i < vr::spatial::kNumArrayTypes; i++)
       arrayNames.emplace_back(vr::spatial::GetArrayDefaults(static_cast<vr::spatial::ArrayType>(i)).name);
@@ -926,43 +1040,73 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
       return std::string("Array: ") + vr::spatial::GetArrayDefaults(static_cast<vr::spatial::ArrayType>(GetParam(vr::kMicArray)->Int())).name;
     });
     arrayMenu->SetTooltip("Choose a microphone array: it loads its usual spacing, angle and pattern, which can then be edited");
-    page.push_back(place(arrayMenu, at(1)));
-    labelledField(page, "Spacing", vr::kMicSpacing, at(2));
+    page.push_back(place(arrayMenu, at(2)));
+    labelledField(page, "Spacing", vr::kMicSpacing, at(3));
     page.back()->SetTooltip("Distance between the left and right capsules");
-    labelledField(page, "Angle", vr::kMicAngle, at(3));
+    labelledField(page, "Angle", vr::kMicAngle, at(4));
     page.back()->SetTooltip("Angle between the left and right capsule axes (not used by Mid-Side)");
-
-    // Pattern: a menu of the standard patterns, and the value itself (continuous).
-    std::vector<std::string> patternNames;
-    for (const auto& p : vr::spatial::StandardPatterns())
-      patternNames.emplace_back(p.name);
-    page.push_back(place(new ITextControl(IRECT(), "Pattern", th::Body(), COLOR_TRANSPARENT),
-                         [at](const IRECT& b) { return at(4)(b).GetFromLeft(80.f); }));
-    auto* patternMenu = new ActionMenu(IRECT(), "Pattern", patternNames,
-                                       [this](int i) { SetParamFromUI(vr::kMicPattern, vr::spatial::StandardPatterns()[i].p); });
-    patternMenu->SetLabelFunc([this]() {
-      const double p = GetParam(vr::kMicPattern)->Value();
-      for (const auto& sp : vr::spatial::StandardPatterns())
-        if (std::abs(p - sp.p) < 0.005)
-          return std::string(sp.name);
-      return std::string("Custom");
-    });
-    patternMenu->SetTooltip("Polar pattern of the capsules (the mid capsule for Mid-Side; the side capsule is always a figure-8)");
-    page.push_back(place(patternMenu, [at](const IRECT& b) { return at(4)(b).GetReducedFromLeft(84.f).GetReducedFromRight(84.f); }));
-    page.push_back(place(new ValueField(IRECT(), vr::kMicPattern), [at](const IRECT& b) { return at(4)(b).GetFromRight(80.f); }));
-    page.back()->SetTooltip("Pattern value p: 1 omni, 0.5 cardioid, 0 figure-8 (gain = p + (1 - p) cos angle)");
-
+    patternRow(vr::kMicPattern, 5, "Polar pattern of the capsules (the mid capsule for Mid-Side; the side capsule is always a figure-8)");
     sectionTitle(page, "Decca tree centre", at(6));
     labelledField(page, "Forward", vr::kMicCentreOffset, at(7));
     page.back()->SetTooltip("Distance of the centre capsule in front of the left/right pair (Decca tree only)");
     labelledField(page, "Level in L and R", vr::kMicCentreLevel, at(8));
     page.back()->SetTooltip("Level of the centre capsule in the left and right outputs (Decca tree only)");
+    forFormats(kStereo, from);
 
-    sectionTitle(page, "Direct sound", at(10));
-    page.push_back(place(new EnumMenu(IRECT(), vr::kDryMode, "Dry", true), at(11)));
+    // --- Stereo and binaural: direct sound ---
+    from = page.size();
+    sectionTitle(page, "Direct sound", at(9));
+    page.push_back(place(new EnumMenu(IRECT(), vr::kDryMode, "Dry", true), at(10)));
     page.back()->SetTooltip("Spatialized: the dry signal as the microphones hear it. Raw input: the input unchanged (classic insert use)");
-    labelledField(page, "Spatialization", vr::kSpatialization, at(12));
+    labelledField(page, "Spatialization", vr::kSpatialization, at(11));
     page.back()->SetTooltip("0 %: no added latency, dry at input level. 100 %: the real distance delay and level loss of the room");
+    forFormats(kStereo | kBin, from);
+
+    // --- Surround tree (5.1 and 7.1) ---
+    from = page.size();
+    sectionTitle(page, "Front: Decca tree (omnis)", at(1));
+    labelledField(page, "Spacing L to R", vr::kSurFrontSpacing, at(2));
+    page.back()->SetTooltip("Distance between the front left and right omnis");
+    labelledField(page, "Centre forward", vr::kSurCentreForward, at(3));
+    page.back()->SetTooltip("Distance of the centre omni in front of the left/right pair");
+    sectionTitle(page, "Surround capsules", at(4));
+    labelledField(page, "Rear spacing", vr::kSurRearSpacing, at(5));
+    page.back()->SetTooltip("Distance between the two rear capsules");
+    labelledField(page, "Rear distance", vr::kSurRearDistance, at(6));
+    page.back()->SetTooltip("Distance of the rear pair behind the front left/right line");
+    labelledField(page, "Rear angle", vr::kSurRearAngle, at(7));
+    page.back()->SetTooltip("Angle of the rear capsule axes from the front (180: straight back)");
+    patternRow(vr::kSurRearPattern, 8, "Polar pattern of the side and rear capsules");
+    forFormats(kSur, from);
+    from = page.size();
+    labelledField(page, "Side spacing (7.1)", vr::kSurSideSpacing, at(9));
+    page.back()->SetTooltip("Distance between the side capsules, half-way between the front and rear pairs, facing left and right");
+    forFormats(k71, from);
+    from = page.size();
+    sectionTitle(page, "LFE", half(10, 0));
+    page.push_back(place(new EnumMenu(IRECT(), vr::kLfeOn, "LFE", true), half(10, 1)));
+    page.back()->SetTooltip("LFE channel: a low-passed sum of the main channels (off: the LFE channel is silent)");
+    halfField("Low-pass", vr::kLfeCutoff, 11, 0);
+    page.back()->SetTooltip("Cut-off of the LFE low-pass (24 dB/oct Linkwitz-Riley)");
+    halfField("Level", vr::kLfeLevel, 11, 1);
+    page.back()->SetTooltip("Level of the LFE channel");
+    forFormats(kSur, from);
+
+    // --- Binaural ---
+    from = page.size();
+    sectionTitle(page, "Head", at(1));
+    labelledField(page, "Head radius", vr::kHeadRadius, at(2));
+    page.back()->SetTooltip("Radius of the spherical head: sets the time and level differences between the ears (8.75 cm: average adult)");
+    page.push_back(place(new EnumMenu(IRECT(), vr::kTorsoEcho, "Torso echo", true), at(3)));
+    page.back()->SetTooltip("A weak, low-passed shoulder reflection for sources above the ears");
+    sectionTitle(page, "Pinna echoes", at(4));
+    page.push_back(place(new EnumMenu(IRECT(), vr::kPinna, "Pinna echoes", true), at(5)));
+    page.back()->SetTooltip("Five short echoes of the outer ear (Brown and Duda, 1998): notches that help front/back and elevation");
+    labelledField(page, "Pinna size", vr::kPinnaSize, at(6));
+    page.back()->SetTooltip("Scales the pinna echo delays (a larger ear moves the notches lower)");
+    labelledField(page, "Pinna amount", vr::kPinnaAmount, at(7));
+    page.back()->SetTooltip("Level of the pinna echoes");
+    forFormats(kBin, from);
   }
 
   // Engine page: network structure on the left, diffusion and modulation knobs, CPU load.
@@ -1141,6 +1285,20 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
                                           "Dry EQ and Wet EQ -> Dry and Wet levels -> output.",
                                           th::Body().WithAlign(EAlign::Near).WithVAlign(EVAlign::Top), COLOR_TRANSPARENT),
                          [row](const IRECT& b) { return row(3)(b).GetFromTop(60.f).GetVShifted(8.f).GetHPadded(0.f); }));
+
+    // Output channels: one peak meter per channel of the format (as wide as the host track).
+    auto meters = [content](const IRECT& b) {
+      const IRECT c = content(b).GetReducedFromTop(32.f + th::kStripHeight + 8.f);
+      return c.GetFromRight(std::min(380.f, c.W() - 380.f));
+    };
+    page.push_back(place(new ITextControl(IRECT(), "Output channels", th::Title().WithAlign(EAlign::Near), COLOR_TRANSPARENT),
+                         [meters](const IRECT& b) { return meters(b).GetFromTop(26.f).GetReducedFromRight(130.f); }));
+    page.push_back(place(new WarningBadge(IRECT(), [this]() { return FoldDownWarning(); }),
+                         [meters](const IRECT& b) { return meters(b).GetFromTop(26.f).GetFromRight(126.f); }));
+    page.push_back(place(new ChannelMeters(IRECT(), [this]() { return OutputChannelNames(); },
+                                           [this](int i) { return mChannelPeak[i].exchange(0.f); }),
+                         [meters](const IRECT& b) { return meters(b).GetReducedFromTop(34.f); }));
+    page.back()->SetTooltip("Peak level of each output channel");
   }
 
   place(new TabBar(IRECT(), tabNames, [this](int index) { SelectPage(index); }), tabs);
@@ -1187,11 +1345,17 @@ void VibeReverb::OnReset()
 
   for (int e = 0; e < 2; e++)
   {
-    mEq[e].Prepare(sr);
-    mEq[e].SetSettings(vr::ReadEqSettings(*this, e == 1));
-    mEq[e].SetSolo(mEqSolo[e].load());
-    mEq[e].Reset();
+    for (auto& eq : mEq[e])
+    {
+      eq.Prepare(sr);
+      eq.SetSettings(vr::ReadEqSettings(*this, e == 1));
+      eq.SetSolo(mEqSolo[e].load());
+      eq.Reset();
+    }
   }
+  mLfe.Clear();
+  mLfeGain.SetTime(20., sr);
+  mLfeGain.Reset(GetParam(vr::kLfeOn)->Bool() ? DBToAmp(GetParam(vr::kLfeLevel)->Value()) : 0.);
   mEngine.SetSettings(ReadSettings());
   mEngine.Prepare(sr); // allocates; OnReset is not called on the audio thread
   mCpuLoad = 0.f;
@@ -1222,69 +1386,115 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   const bool rawDry = GetParam(vr::kDryMode)->Int() == 1; // classic insert use: the input, unprocessed
   const int nOut = NOutChansConnected();
   const bool directInWet = GetParam(vr::kDirectInWet)->Bool();
+  const int formatCh = vr::spatial::FormatChannels(settings.mics.format);
+  const int nWork = std::max(2, formatCh);        // channels rendered
+  const bool surround = formatCh > 2;
+  mFoldDown = nOut < formatCh;
+  mOutChannels = nOut;
+  mLfe.SetCutoff(GetParam(vr::kLfeCutoff)->Value(), GetSampleRate());
+  mLfeGain.SetTarget(surround && GetParam(vr::kLfeOn)->Bool() ? DBToAmp(GetParam(vr::kLfeLevel)->Value()) : 0.);
   for (int e = 0; e < 2; e++)
   {
-    mEq[e].SetSettings(vr::ReadEqSettings(*this, e == 1));
-    mEq[e].SetSolo(mEqSolo[e].load());
+    const vr::dsp::EqSettings eqs = vr::ReadEqSettings(*this, e == 1);
+    for (auto& eq : mEq[e])
+    {
+      eq.SetSettings(eqs);
+      eq.SetSolo(mEqSolo[e].load());
+    }
   }
   mAudioRunning = true;
+  float peaks[vr::spatial::kNumOutputs] {};
+
+  float* wet[vr::spatial::kNumOutputs];
+  float* dry[vr::spatial::kNumOutputs];
+  for (int o = 0; o < vr::spatial::kNumOutputs; o++)
+  {
+    wet[o] = mWet[o].data();
+    dry[o] = mDry[o].data();
+  }
 
   // Processed in chunks so that the float scratch buffers have a fixed size.
   for (int pos = 0; pos < nFrames; pos += kChunk)
   {
     const int n = std::min(kChunk, nFrames - pos);
-    double inGain[kChunk];
     for (int s = 0; s < n; s++)
     {
-      inGain[s] = mInputGain.Process();
-      const double l = inputs[0][pos + s] * inGain[s];
-      const double r = nIn > 1 ? inputs[1][pos + s] * inGain[s] : l; // mono input feeds both sides
-      mInL[s] = static_cast<float>(l);
-      mInR[s] = static_cast<float>(r);
+      const double g = mInputGain.Process();
+      float frame[vr::spatial::kNumOutputs] {};
+      for (int c = 0; c < std::min(nIn, vr::spatial::kNumOutputs); c++)
+        frame[c] = static_cast<float>(inputs[c][pos + s]);
+      if (nIn == 1)
+        frame[1] = frame[0];                      // mono input feeds both sides
+      else if (nIn >= 6)
+        vr::dsp::FoldDown(frame, nIn >= 8 ? 8 : 6, 2); // surround input: down-mixed to a stereo source
+      mInL[s] = static_cast<float>(frame[0] * g);
+      mInR[s] = static_cast<float>(frame[1] * g);
     }
 
-    // Wet (early + late) and the direct sound picked up by the microphones.
-    mEngine.Process(mInL.data(), mInR.data(), mWetL.data(), mWetR.data(), mDryL.data(), mDryR.data(), n);
+    // Wet (early + late) and the direct sound picked up by the microphones, per output channel.
+    mEngine.Process(mInL.data(), mInR.data(), wet, dry, n);
     if (directInWet)
     {
       // The spatialized direct sound also goes through the Wet path (Wet EQ and level).
-      for (int s = 0; s < n; s++)
-      {
-        mWetL[s] += mDryL[s];
-        mWetR[s] += mDryR[s];
-      }
+      for (int o = 0; o < nWork; o++)
+        for (int s = 0; s < n; s++)
+          wet[o][s] += dry[o][s];
     }
     if (rawDry)
     {
-      std::copy(mInL.begin(), mInL.begin() + n, mDryL.begin());
-      std::copy(mInR.begin(), mInR.begin() + n, mDryR.begin());
+      // The input, unprocessed, on the front pair.
+      std::copy(mInL.begin(), mInL.begin() + n, dry[0]);
+      std::copy(mInR.begin(), mInR.begin() + n, dry[1]);
+      for (int o = 2; o < nWork; o++)
+        std::fill(dry[o], dry[o] + n, 0.f);
     }
-    const float* dryL = mDryL.data();
-    const float* dryR = mDryR.data();
 
-    // Equalizers, then the analyzer taps.
-    mEq[0].Process(mDryL.data(), mDryR.data(), n);
-    mEq[1].Process(mWetL.data(), mWetR.data(), n);
-    mEqSpectrum[0].Push(mDryL.data(), mDryR.data(), n);
-    mEqSpectrum[1].Push(mWetL.data(), mWetR.data(), n);
+    // Equalizers (one stereo instance per channel pair), then the analyzer taps (front pair).
+    for (int pr = 0; 2 * pr < nWork; pr++)
+    {
+      mEq[0][pr].Process(dry[2 * pr], dry[2 * pr + 1], n);
+      mEq[1][pr].Process(wet[2 * pr], wet[2 * pr + 1], n);
+    }
+    mEqSpectrum[0].Push(dry[0], dry[1], n);
+    mEqSpectrum[1].Push(wet[0], wet[1], n);
 
-    // Dry + wet, then the output gain.
+    // Dry + wet, output gain, LFE, fold-down to the host bus, then bypass.
     for (int s = 0; s < n; s++)
     {
-      const double dry = mDryGain.Process();
-      const double wet = mWetGain.Process();
-      const double out = mOutputGain.Process();
+      const float dg = static_cast<float>(mDryGain.Process());
+      const float wg = static_cast<float>(mWetGain.Process());
+      const float og = static_cast<float>(mOutputGain.Process());
+      const float lfeGain = static_cast<float>(mLfeGain.Process());
+      float frame[vr::spatial::kNumOutputs] {};
+      for (int o = 0; o < nWork; o++)
+        frame[o] = (dg * dry[o][s] + wg * wet[o][s]) * og;
+      if (surround)
+      {
+        // LFE: low-passed mean of the main channels.
+        float sum = 0.f;
+        for (int o = 0; o < formatCh; o++)
+          if (o != vr::spatial::kChLfe)
+            sum += frame[o];
+        frame[vr::spatial::kChLfe] = lfeGain * mLfe.Process(sum / static_cast<float>(formatCh - 1));
+      }
+      vr::dsp::FoldDown(frame, formatCh, nOut);
+      const int produced = std::min(nOut, formatCh);
       // Bypass crossfades to the input itself (no gain); the engine keeps
       // running, so the reverb is ready when the bypass is switched off.
       const double by = mBypassMix.Process();
-      const double inL = inputs[0][pos + s];
-      const double inR = nIn > 1 ? inputs[1][pos + s] : inL;
-      const double l = (1. - by) * (dry * dryL[s] + wet * mWetL[s]) * out + by * inL;
-      const double r = (1. - by) * (dry * dryR[s] + wet * mWetR[s]) * out + by * inR;
-      if (nOut > 0) outputs[0][pos + s] = static_cast<sample>(l);
-      if (nOut > 1) outputs[1][pos + s] = static_cast<sample>(r);
+      for (int o = 0; o < nOut; o++)
+      {
+        const double in = o < nIn ? inputs[o][pos + s] : (nIn == 1 && o == 1 ? inputs[0][pos + s] : 0.);
+        const double processed = o < produced ? frame[o] : 0.;
+        const double y = (1. - by) * processed + by * in;
+        outputs[o][pos + s] = static_cast<sample>(y);
+        if (o < vr::spatial::kNumOutputs)
+          peaks[o] = std::max(peaks[o], static_cast<float>(std::abs(y)));
+      }
     }
   }
+  for (int o = 0; o < vr::spatial::kNumOutputs; o++)
+    mChannelPeak[o] = std::max(mChannelPeak[o].load(), peaks[o]);
 
   _mm_setcsr(savedCsr);
 
@@ -1311,6 +1521,9 @@ void VibeReverb::OnIdle()
 #endif
 #if IPLUG_EDITOR
   if (GetUI())
+  {
     UpdateHistory();
+    UpdateFormatPanels();
+  }
 #endif
 }

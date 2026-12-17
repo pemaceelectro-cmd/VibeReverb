@@ -80,6 +80,24 @@ enum EParams
   // --- Header (M5) ---
   kBypass = kWetEqFirst + 12 * 6, // bool: the input passes unprocessed (crossfaded)
 
+  // --- Surround and binaural (M6) ---
+  kOutputFormat,      // enum: Stereo, 5.1, 7.1, Binaural
+  kSurFrontSpacing,   // cm, front L to R (omnis)
+  kSurCentreForward,  // cm, centre capsule in front of the L-R line
+  kSurSideSpacing,    // cm, 7.1 side pair
+  kSurRearSpacing,    // cm, rear pair
+  kSurRearDistance,   // cm, rear pair behind the L-R line
+  kSurRearPattern,    // pattern p of the side and rear capsules
+  kSurRearAngle,      // degrees, rear capsule axes from the front
+  kLfeOn,             // bool
+  kLfeCutoff,         // Hz
+  kLfeLevel,          // dB
+  kHeadRadius,        // cm
+  kTorsoEcho,         // bool
+  kPinna,             // bool
+  kPinnaSize,         // %
+  kPinnaAmount,       // %
+
   kNumParams
 };
 

@@ -17,13 +17,14 @@ namespace {
 
 bool SameArray(const spatial::MicArray& a, const spatial::MicArray& b)
 {
-  if (a.count != b.count)
+  if (a.count != b.count || a.format != b.format)
     return false;
   for (int k = 0; k < a.count; k++)
   {
     const auto& x = a.caps[k];
     const auto& y = b.caps[k];
-    if ((x.position - y.position).Length() > 1e-9 || (x.axis - y.axis).Length() > 1e-9 || x.pattern != y.pattern)
+    if ((x.position - y.position).Length() > 1e-9 || (x.axis - y.axis).Length() > 1e-9 || x.pattern != y.pattern
+        || x.headRadius != y.headRadius)
       return false;
     for (int o = 0; o < spatial::kNumOutputs; o++)
       if (a.mix[o][k] != b.mix[o][k])
@@ -105,12 +106,19 @@ void ArrayView::Draw(IGraphics& g)
   g.DrawLine(th::kTextSecondary, fx - 4.f, area.T + 5.f, fx, area.T, nullptr, 1.f);
   g.DrawLine(th::kTextSecondary, fx + 4.f, area.T + 5.f, fx, area.T, nullptr, 1.f);
 
+  if (a.format == spatial::OutputFormat::Binaural)
+  {
+    DrawHead(g, area, a);
+    g.DrawText(th::Label(EAlign::Near), mShownCaption.c_str(), caption);
+    return;
+  }
+
   // Scale: the capsules are spread over the area, the patterns keep a fixed size.
   double extent = 0.;
   for (int k = 0; k < a.count; k++)
     extent = std::max({ extent, std::abs(a.caps[k].position.x), std::abs(a.caps[k].position.y) });
   const float half = 0.5f * std::min(area.W(), area.H());
-  const float radius = std::max(24.f, half * (extent > 1e-6 ? 0.32f : 0.62f));
+  const float radius = std::max(20.f, half * (extent > 1e-6 ? (a.count > 3 ? 0.17f : 0.32f) : 0.62f));
   const float spread = half - radius - 8.f;
   const float scale = extent > 1e-6 ? spread / static_cast<float>(extent) : 0.f;
   const float cx = area.MW(), cy = area.MH() + (a.count == 3 ? 0.35f * spread : 0.f);
@@ -168,6 +176,32 @@ void ArrayView::Draw(IGraphics& g)
   }
 
   g.DrawText(th::Label(EAlign::Near), mShownCaption.c_str(), caption);
+}
+
+void ArrayView::DrawHead(IGraphics& g, const IRECT& area, const spatial::MicArray& a)
+{
+  // Head seen from above, nose to the front, ears on their axes (+/-100 degrees).
+  const float r = 0.28f * std::min(area.W(), area.H());
+  const float cx = area.MW(), cy = area.MH() + 0.08f * r;
+  g.FillCircle(th::kHover, cx, cy, r);
+  g.DrawCircle(th::kTextSecondary, cx, cy, r, nullptr, 1.5f);
+  g.PathMoveTo(cx - 0.14f * r, cy - 0.98f * r);
+  g.PathLineTo(cx, cy - 1.18f * r);
+  g.PathLineTo(cx + 0.14f * r, cy - 0.98f * r);
+  g.PathStroke(th::kTextSecondary, 1.5f);
+  for (int ear = 0; ear < 2; ear++)
+  {
+    const auto& cap = a.caps[2 * ear];
+    const float ex = cx + static_cast<float>(cap.axis.x) * r, ey = cy + static_cast<float>(cap.axis.y) * r;
+    g.FillEllipse(ear == 0 ? th::kPanel : th::kAccent, IRECT(ex - 5.f, ey - 11.f, ex + 5.f, ey + 11.f));
+    g.DrawEllipse(th::kAccent, IRECT(ex - 5.f, ey - 11.f, ex + 5.f, ey + 11.f), nullptr, 1.5f);
+    const float lx = cx + static_cast<float>(cap.axis.x) * (r + 26.f);
+    const float ly = cy + static_cast<float>(cap.axis.y) * (r + 26.f);
+    g.DrawText(th::Value().WithFGColor(th::kAccent), ear == 0 ? "L" : "R", IRECT(lx - 10.f, ly - 9.f, lx + 10.f, ly + 9.f));
+  }
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "Head radius %.2f cm", a.caps[0].headRadius * 100.);
+  g.DrawText(th::Value(), buf, IRECT(cx - 100.f, cy + r + 12.f, cx + 100.f, cy + r + 30.f));
 }
 
 } // namespace vr::ui

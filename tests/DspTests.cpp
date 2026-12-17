@@ -20,6 +20,7 @@
 #include "dsp/ParametricEq.h"
 #include "dsp/Spectrum.h"
 #include "state/History.h"
+#include "dsp/Surround.h"
 
 #include <algorithm>
 #include <chrono>
@@ -839,8 +840,8 @@ TEST_CASE("Engine: switching arrays, order, decay mode and spatialization makes 
   for (int i = 0; i < n; i++)
     in[i] = static_cast<float>(0.5 * std::sin(2. * kPi * 220. * i / fs));
   constexpr int kBlock = 256;
-  static const char* kWhat[] = { "array", "FDN order", "decay mode", "spatialization" };
-  for (int what = 0; what < 4; what++)
+  static const char* kWhat[] = { "array", "FDN order", "decay mode", "spatialization", "output format" };
+  for (int what = 0; what < 5; what++)
   {
     ReverbSettings t = s;
     engine.SetSettings(t);
@@ -862,6 +863,7 @@ TEST_CASE("Engine: switching arrays, order, decay mode and spatialization makes 
         if (what == 1) t.order = Fdn::kOrders[k % 6];
         if (what == 2) t.decayMode = static_cast<vr::acoustics::DecayMode>(k % 3);
         if (what == 3) t.spatialization = (k % 2) ? 1. : 0.;
+        if (what == 4) t.mics.format = static_cast<OutputFormat>(k % kNumOutputFormats);
         engine.SetSettings(t);
       }
       const int m = std::min(kBlock, n - pos);
@@ -914,6 +916,29 @@ static void RunBenchmark()
     }
     const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
     std::printf("  FDN order %2d: %6.2f %% of one core (%.0f ns per sample)\n", order, 100. * seconds / 10., 1e9 * seconds / total);
+  }
+  // Output formats at 16 lines, with the direct sound (all channels).
+  static const char* kFormats[] = { "stereo", "5.1", "7.1", "binaural", "binaural + pinna" };
+  for (int f = 0; f < 5; f++)
+  {
+    ReverbEngine engine;
+    ReverbSettings s;
+    s.mics.format = static_cast<vr::spatial::OutputFormat>(std::min(f, 3));
+    s.mics.pinna = f == 4;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    std::vector<std::vector<float>> wet(vr::spatial::kNumOutputs, std::vector<float>(block)), dry = wet;
+    float* w[vr::spatial::kNumOutputs];
+    float* d[vr::spatial::kNumOutputs];
+    for (int o = 0; o < vr::spatial::kNumOutputs; o++) { w[o] = wet[o].data(); d[o] = dry[o].data(); }
+    const auto t0 = std::chrono::high_resolution_clock::now();
+    for (int pos = 0; pos < total; pos += block)
+    {
+      for (int i = 0; i < block; i++) { inL[i] = 0.1f * noise(rng); inR[i] = 0.1f * noise(rng); }
+      engine.Process(inL.data(), inR.data(), w, d, block);
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
+    std::printf("  %-16s %6.2f %% of one core (with the direct sound)\n", kFormats[f], 100. * seconds / 10.);
   }
 }
 
@@ -1074,4 +1099,253 @@ TEST_CASE("Factory spaces: the rendered reverb decays as the room predicts")
     }
     std::printf("\n");
   }
+}
+
+// ---------------------------------------------------------------------------
+// M6: surround and binaural
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using Channels = std::vector<std::vector<float>>;
+
+/** Renders every output channel of the wet signal and of the direct sound (impulse on both inputs). */
+void RenderAllChannels(ReverbEngine& engine, int length, Channels& wet, Channels& dry)
+{
+  wet.assign(vr::spatial::kNumOutputs, std::vector<float>(length, 0.f));
+  dry.assign(vr::spatial::kNumOutputs, std::vector<float>(length, 0.f));
+  std::vector<float> in(length, 0.f);
+  in[0] = 1.f;
+  float* w[vr::spatial::kNumOutputs];
+  float* d[vr::spatial::kNumOutputs];
+  for (int o = 0; o < vr::spatial::kNumOutputs; o++)
+  {
+    w[o] = wet[o].data();
+    d[o] = dry[o].data();
+  }
+  engine.Process(in.data(), in.data(), w, d, length);
+}
+
+double Energy(const std::vector<float>& v)
+{
+  double e = 0.;
+  for (float x : v) e += static_cast<double>(x) * x;
+  return e;
+}
+
+/** Magnitude (dB) of a response at one frequency (direct DFT). */
+double MagnitudeDbAt(const std::vector<float>& x, double f, double fs)
+{
+  double re = 0., im = 0.;
+  for (size_t n = 0; n < x.size(); n++)
+  {
+    const double w = 2. * kPi * f * n / fs;
+    re += x[n] * std::cos(w);
+    im -= x[n] * std::sin(w);
+  }
+  return 20. * std::log10(std::sqrt(re * re + im * im) + 1e-12);
+}
+
+/** A binaural setting: 12 x 16 x 6 m room, listener facing the front, one mono source at `azimuth` and `elevation`. */
+ReverbSettings HeadSettings(double azimuthDeg, double elevationDeg, bool pinna)
+{
+  ReverbSettings s;
+  s.room.width = 12.; s.room.length = 16.; s.room.height = 6.;
+  s.room.listener = { 6., 9., 2. };
+  const double dist = 3.;
+  const double az = azimuthDeg * kPi / 180., el = elevationDeg * kPi / 180.;
+  s.room.source = { 6. + dist * std::cos(el) * std::sin(az), 9. - dist * std::cos(el) * std::cos(az), 2. + dist * std::sin(el) };
+  s.stereoSource = false;
+  s.spatialization = 1.;
+  s.mics.format = vr::spatial::OutputFormat::Binaural;
+  s.mics.torsoEcho = false;
+  s.mics.pinna = pinna;
+  s.mics.pinnaAmount = 1.;
+  return s;
+}
+
+} // namespace
+
+TEST_CASE("Surround tree: 5.1 and 7.1 geometry, routing and outputs")
+{
+  using namespace vr::spatial;
+  const double fs = 48000.;
+  for (bool seven : { false, true })
+  {
+    ReverbSettings s;
+    s.room.width = 16.; s.room.length = 24.; s.room.height = 9.;
+    s.room.source = { 8., 4., 1.6 };
+    s.room.listener = { 8., 14., 2. };
+    s.stereoSource = false;
+    s.mics.format = seven ? OutputFormat::Surround71 : OutputFormat::Surround51;
+    const MicArray a = MakeMicArray(s.mics, s.room.listener, 0.);
+    CHECK(a.count == (seven ? 7 : 5));
+    CHECK(FormatChannels(s.mics.format) == (seven ? 8 : 6));
+    // Rear capsules behind the front line and facing backwards.
+    CHECK(a.caps[3].position.y > a.caps[0].position.y + 2.9 && a.caps[3].axis.y > 0.5);
+    CHECK(a.caps[2].position.y < a.caps[0].position.y - 1.4);
+
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    Channels wet, dry;
+    RenderAllChannels(engine, static_cast<int>(1.5 * fs), wet, dry);
+    const char* names[] = { "L", "R", "C", "LFE", "Ls", "Rs", "Lss", "Rss" };
+    const int nCh = seven ? 8 : 6;
+    for (int o = 0; o < kNumOutputs; o++)
+    {
+      const bool expected = o < nCh && o != kChLfe;
+      CHECK_MSG((Energy(wet[o]) > 1e-6) == expected, "%s 7.1: wet %s energy %.3g", seven ? "" : "5.1 /", names[o], Energy(wet[o]));
+      CHECK_MSG(AllFinite(wet[o]) && AllFinite(dry[o]), "finite output %s", names[o]);
+    }
+    // Direct sound from the front: strongest in C, rear capsules (facing away) at least 15 dB down.
+    const double eC = Energy(dry[kChC]), eLs = Energy(dry[kChLs]);
+    CHECK_MSG(eC > Energy(dry[kChL]) * 0.5, "centre carries the front source");
+    CHECK_MSG(10. * std::log10(eLs / eC) < -15., "rear pickup of the front source %.1f dB", 10. * std::log10(eLs / eC));
+    // Left and right symmetric for a centred source.
+    CHECK_MSG(std::abs(10. * std::log10(Energy(wet[kChL]) / Energy(wet[kChR]))) < 1.5, "L/R balance");
+    std::printf("     %s: wet energy L %.3g C %.3g Ls %.3g%s\n", seven ? "7.1" : "5.1", Energy(wet[kChL]), Energy(wet[kChC]),
+                Energy(wet[kChLs]), seven ? "" : "");
+  }
+}
+
+TEST_CASE("FDN: seven decorrelated outputs (N = 8, 16, 32)")
+{
+  for (int order : { 8, 16, 32 })
+  {
+    Fdn fdn;
+    fdn.Prepare(48000.);
+    fdn.SetOrder(order);
+    AttenuationDesign d = AttenuationDesigner::Design(DefaultBandFreqs(), BandArray { 2., 2., 2., 2., 2., 2., 2., 2., 2., 2., 2., 2. }, 48000., fdn.MeanDelay());
+    fdn.ApplyDesign(d);
+    const int n = 48000;
+    std::vector<float> inL(n), inR(n);
+    std::mt19937 rng(3);
+    std::normal_distribution<float> noise(0.f, 0.3f);
+    for (int i = 0; i < n; i++) { inL[i] = noise(rng); inR[i] = noise(rng); }
+    std::vector<std::vector<float>> out(7, std::vector<float>(n, 0.f));
+    float* o[7];
+    for (int k = 0; k < 7; k++) o[k] = out[k].data();
+    fdn.Process(inL.data(), inR.data(), o, 7, n);
+    double worst = 0.;
+    for (int a = 0; a < 7; a++)
+      for (int b = a + 1; b < 7; b++)
+      {
+        double ab = 0., aa = 0., bb = 0.;
+        for (int i = n / 4; i < n; i++) { ab += out[a][i] * out[b][i]; aa += out[a][i] * out[a][i]; bb += out[b][i] * out[b][i]; }
+        worst = std::max(worst, std::abs(ab) / std::sqrt(aa * bb));
+      }
+    std::printf("     N = %d: largest correlation between outputs %.3f\n", order, worst);
+    CHECK_MSG(worst < 0.15, "N = %d: outputs correlated (%.3f)", order, worst);
+  }
+}
+
+TEST_CASE("Binaural: interaural delay and head shadow follow the spherical head")
+{
+  using namespace vr::spatial;
+  const double fs = 48000.;
+  const double c = vr::acoustics::SpeedOfSound(20.);
+  const double a = 0.0875;
+  for (double az : { 90., 45. })
+  {
+    ReverbEngine engine;
+    engine.SetSettings(HeadSettings(az, 0., false));
+    engine.Prepare(fs);
+    engine.SetPartsEnabled(false, false);
+    Channels wet, dry;
+    RenderAllChannels(engine, 4096, wet, dry);
+    const std::vector<float>& l = dry[kChL];
+    const std::vector<float>& r = dry[kChR];
+    // ITD: lag of the cross-correlation maximum (left behind right).
+    int bestLag = 0;
+    double best = -1e9;
+    for (int lag = -60; lag <= 60; lag++)
+    {
+      double v = 0.;
+      for (int i = 100; i < 3000; i++)
+        v += r[i] * l[i + lag];
+      if (v > best) { best = v; bestLag = lag; }
+    }
+    // Expected: angles from the ear axes (ears at +/-100 degrees).
+    auto angle = [](double deg) { deg = std::abs(deg); return (deg > 180. ? 360. - deg : deg) * kPi / 180.; };
+    const double thR = angle(az - 100.), thL = angle(az + 100.);
+    const double itd = (EarPathOffset(thL, a) - EarPathOffset(thR, a)) / c * fs;
+    // ILD at 10 kHz: the ratio of the two alpha values (close to the asymptote).
+    const double ild = MagnitudeDbAt(r, 10000., fs) - MagnitudeDbAt(l, 10000., fs);
+    const double ildLow = MagnitudeDbAt(r, 150., fs) - MagnitudeDbAt(l, 150., fs);
+    // |H| of the Brown and Duda filter at 10 kHz: |1 + j alpha x| / |1 + j x|, x = w / (2 c / a).
+    const double x = 2. * kPi * 10000. / (2. * c / a);
+    auto shadowDb = [&](double th) { const double al = HeadShadowAlpha(th); return 10. * std::log10((1. + al * al * x * x) / (1. + x * x)); };
+    const double ildExpected = shadowDb(thR) - shadowDb(thL);
+    std::printf("     azimuth %3.0f: ITD %d samples (expected %.1f), ILD 10 kHz %.1f dB (model %.1f dB), 150 Hz %.1f dB\n",
+                az, bestLag, itd, ild, ildExpected, ildLow);
+    CHECK_MSG(std::abs(bestLag - itd) <= 2., "azimuth %g: ITD %d samples, expected %.1f", az, bestLag, itd);
+    CHECK_MSG(std::abs(ild - ildExpected) < 3., "azimuth %g: ILD %.1f dB, expected about %.1f", az, ild, ildExpected);
+    CHECK_MSG(std::abs(ildLow) < 1.5, "azimuth %g: low-frequency ILD %.1f dB", az, ildLow);
+  }
+}
+
+TEST_CASE("Binaural: pinna echoes add elevation-dependent notches")
+{
+  using namespace vr::spatial;
+  const double fs = 48000.;
+  auto spectrum = [&](double elevation, bool pinna) {
+    ReverbEngine engine;
+    engine.SetSettings(HeadSettings(0., elevation, pinna));
+    engine.Prepare(fs);
+    engine.SetPartsEnabled(false, false);
+    Channels wet, dry;
+    RenderAllChannels(engine, 2048, wet, dry);
+    std::vector<double> db;
+    for (double f = 4000.; f <= 16000.; f += 250.)
+      db.push_back(MagnitudeDbAt(dry[kChL], f, fs));
+    return db;
+  };
+  auto largestDifference = [](const std::vector<double>& x, const std::vector<double>& y) {
+    // Differences relative to the mean (the overall level changes with the distance)
+    double mx = 0., my = 0.;
+    for (size_t i = 0; i < x.size(); i++) { mx += x[i]; my += y[i]; }
+    mx /= x.size(); my /= y.size();
+    double worst = 0.;
+    for (size_t i = 0; i < x.size(); i++)
+      worst = std::max(worst, std::abs((x[i] - mx) - (y[i] - my)));
+    return worst;
+  };
+  const double without = largestDifference(spectrum(0., false), spectrum(40., false));
+  const double with = largestDifference(spectrum(0., true), spectrum(40., true));
+  std::printf("     spectrum change 4-16 kHz between 0 and 40 degrees elevation: %.1f dB without pinna, %.1f dB with\n", without, with);
+  CHECK_MSG(without < 1.5, "without pinna: %.1f dB", without);
+  CHECK_MSG(with > 6., "with pinna: %.1f dB", with);
+}
+
+TEST_CASE("Surround: ITU-R BS.775 fold-down and LFE low-pass")
+{
+  using namespace vr::spatial;
+  float f[8] = { 1.f, 0.f, 1.f, 1.f, 1.f, 0.f, 0.f, 0.f }; // L, C, LFE, Ls
+  FoldDown(f, 6, 2);
+  CHECK_MSG(std::abs(f[kChL] - (1.f + 2.f * 0.70710678f)) < 1e-6f && std::abs(f[kChR] - 0.70710678f) < 1e-6f, "5.1 -> 2.0: %.4f %.4f", f[0], f[1]);
+  float g[8] = { 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f, 0.f }; // Lrs, Lss
+  FoldDown(g, 8, 6);
+  CHECK_MSG(std::abs(g[kChLs] - 2.f * 0.70710678f) < 1e-6f && g[kChRs] == 0.f, "7.1 -> 5.1: %.4f", g[kChLs]);
+  float h[8] = { 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 1.f, 0.f };
+  FoldDown(h, 8, 2);
+  CHECK_MSG(std::abs(h[kChL] - 1.f) < 1e-6f, "7.1 -> 2.0: %.4f", h[kChL]);
+
+  const double fs = 48000.;
+  auto gainDb = [&](double freq) {
+    LfeFilter lfe;
+    lfe.SetCutoff(120., fs);
+    double peak = 0.;
+    for (int i = 0; i < 96000; i++)
+    {
+      const float y = lfe.Process(static_cast<float>(std::sin(2. * kPi * freq * i / fs)));
+      if (i > 48000) peak = std::max(peak, static_cast<double>(std::abs(y)));
+    }
+    return 20. * std::log10(peak);
+  };
+  const double g30 = gainDb(30.), g120 = gainDb(120.), g480 = gainDb(480.);
+  std::printf("     LFE low-pass: %.1f dB at 30 Hz, %.1f dB at 120 Hz, %.1f dB at 480 Hz\n", g30, g120, g480);
+  CHECK(std::abs(g30) < 0.5);
+  CHECK(std::abs(g120 + 6.) < 0.5); // Linkwitz-Riley: -6 dB at the cut-off
+  CHECK(g480 < -40.);
 }

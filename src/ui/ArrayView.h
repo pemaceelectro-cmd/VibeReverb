@@ -2,8 +2,9 @@
 //
 // Draws every capsule of the current array with its polar pattern (positive lobe
 // filled in navy, negative lobe of a figure-8 or hypercardioid outlined in grey),
-// its label (L, R, C, M, S) and the spacing, with the front of the room at the
-// top. Display only: the array is edited with the controls next to it.
+// its label (L, R, C, M, S, Ls...) and the spacing, with the front of the room at
+// the top. In binaural, the head is drawn with its ears. Display only: the array
+// is edited with the controls next to it.
 #pragma once
 
 #include "IControl.h"
@@ -28,6 +29,7 @@ public:
 
 private:
   void DrawPattern(IGraphics& g, float cx, float cy, const spatial::Capsule& cap, float radius, bool negativeLobe);
+  void DrawHead(IGraphics& g, const IRECT& area, const spatial::MicArray& a);
 
   std::function<spatial::MicArray()> mGetArray;
   std::function<std::string()> mCaption;

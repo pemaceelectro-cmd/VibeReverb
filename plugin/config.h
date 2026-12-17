@@ -16,9 +16,14 @@
 
 #define SHARED_RESOURCES_SUBPATH "VibeReverb"
 
-// Mono or stereo source, stereo output for now. 5.1 and 7.1 outputs
-// ("1-6 2-6 1-8 2-8") are added at milestone M6.
+// Mono or stereo source; stereo, 5.1 or 7.1 output (M6). A 5.1 or 7.1 input
+// (an insert on a surround track) is down-mixed to a stereo source.
+// The standalone app plays through a stereo device: surround formats fold down there.
+#if defined(APP_API)
 #define PLUG_CHANNEL_IO "1-2 2-2"
+#else
+#define PLUG_CHANNEL_IO "1-2 2-2 1-6 2-6 1-8 2-8 6-6 8-8"
+#endif
 
 #define PLUG_LATENCY 0
 #define PLUG_TYPE 0
@@ -56,7 +61,7 @@
 #define CLAP_MANUAL_URL "https://github.com/pemaceelectro-cmd/VibeReverb/blob/main/README.md"
 #define CLAP_SUPPORT_URL "https://github.com/pemaceelectro-cmd/VibeReverb/issues"
 #define CLAP_DESCRIPTION "Physically informed room reverb: image sources and feedback delay network"
-#define CLAP_FEATURES "audio-effect", "reverb", "stereo"
+#define CLAP_FEATURES "audio-effect", "reverb", "stereo", "surround"
 
 #define APP_NUM_CHANNELS 2
 #define APP_N_VECTOR_WAIT 0

@@ -7,6 +7,7 @@
 #include "IControl.h"
 
 #include <functional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -265,6 +266,46 @@ private:
   std::function<std::string()> mGetText;
   std::string mLast;
   int mFrames = 0;
+};
+
+/**
+ * A warning badge (muted red box, triangle and text). Empty text: nothing is
+ * drawn. The tooltip gives the details.
+ */
+class WarningBadge final : public IControl
+{
+public:
+  /** getState: the short text (empty: no warning) and the tooltip. */
+  WarningBadge(const IRECT& bounds, std::function<std::pair<std::string, std::string>()> getState);
+
+  void Draw(IGraphics& g) override;
+  bool IsDirty() override;
+
+private:
+  std::function<std::pair<std::string, std::string>()> mGetState;
+  std::string mShown, mTip;
+  int mFrames = 0;
+};
+
+/**
+ * Vertical peak meters, one per output channel, with their names and the peak
+ * level in dB under each. getPeak(i) returns the channel's peak since the last
+ * call (linear); the display falls back at 20 dB per second.
+ */
+class ChannelMeters final : public IControl
+{
+public:
+  ChannelMeters(const IRECT& bounds, std::function<std::vector<std::string>()> getNames, std::function<float(int)> getPeak);
+
+  void Draw(IGraphics& g) override;
+  bool IsDirty() override { return true; } // animated
+
+private:
+  std::function<std::vector<std::string>()> mGetNames;
+  std::function<float(int)> mGetPeak;
+  float mLevelDb[8] { -90.f, -90.f, -90.f, -90.f, -90.f, -90.f, -90.f, -90.f };
+  float mHoldDb[8] { -90.f, -90.f, -90.f, -90.f, -90.f, -90.f, -90.f, -90.f };
+  double mLastTime = 0.;
 };
 
 /** Placeholder panel for a tab whose content arrives in a later milestone. */

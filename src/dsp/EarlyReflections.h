@@ -13,6 +13,12 @@
 // the input before the pre-delay: one tap per source and capsule, filtered by
 // the air absorption of the direct path (scaled by the spatialization amount).
 //
+// Binaural (M6, section 6.4): ear "capsules" take their delay from the
+// spherical-head path (see MicArray.h). The direct sound and the first-order
+// images also get, per ear, an optional shoulder/torso echo (fed to the
+// low-passed part of the ear) and 5 optional pinna echoes (Brown and Duda,
+// 1998), each one more tap of the same bus.
+//
 // Moving the room, the source or the listener is smooth: tap delays glide
 // (up to 1/2 sample per sample) and gains ramp; a larger jump crossfades
 // between the old and the new tap position within one chunk.
@@ -70,11 +76,20 @@ public:
   void Process(const float* rawL, const float* rawR, const float* preL, const float* preR,
                float* const* early, float* const* direct, int n);
 
+  /** Capsules still processed: the current array, plus any of a previous one still sounding. */
+  int LiveCapsules() const { return mLiveCapsules; }
+
   /** The array the taps were computed for (listener position and yaw included). */
   const MicArray& GetArray() const { return mArray; }
 
   static constexpr int kMaxChunk = 64;
   static constexpr int kTapsPerSource = acoustics::kNumImages * kMaxCapsules;
+  // Binaural extras: for the direct sound and the 6 first-order images, per ear:
+  // one torso echo and 5 pinna echoes in both parts of the ear.
+  static constexpr int kHeadSources = 7;
+  static constexpr int kPinnaEchoes = 5;
+  static constexpr int kHeadTapsPerEar = 1 + 2 * kPinnaEchoes;
+  static constexpr int kHeadTaps = kHeadSources * 2 * kHeadTapsPerEar;
 
   /** Tap data, for the tests. */
   struct Tap
@@ -91,12 +106,13 @@ public:
     float nextGain = 0.f;
     float progress = 1.f;    // 0..1 along the ramp (1 = steady)
     bool crossfade = false;
-    int cls = 0;
+    int cls = 0;             // reflection class; -1: a head tap of the direct sound
     int capsule = 0;
   };
   static constexpr double kRampS = 0.006;
   const Tap& GetTap(int source, int index) const { return mTaps[source][index]; }
   const Tap& GetDirectTap(int source, int capsule) const { return mDirectTaps[source][capsule]; }
+  const Tap& GetHeadTap(int source, int index) const { return mHeadTaps[source][index]; }
   const ReflectionEqDesign& GetClassDesign(int cls) const { return mDesigns[cls]; }
 
 private:
@@ -106,6 +122,7 @@ private:
   std::array<DelayLine, kNumSources> mDirectLines;  // before the pre-delay
   std::array<std::array<Tap, kTapsPerSource>, kNumSources> mTaps {};
   std::array<std::array<Tap, kMaxCapsules>, kNumSources> mDirectTaps {};
+  std::array<std::array<Tap, kHeadTaps>, kNumSources> mHeadTaps {};
   bool mStereo = true;
   MicArray mArray;
   int mLiveCapsules = 2; // capsules with taps still sounding (old and new array during a change)

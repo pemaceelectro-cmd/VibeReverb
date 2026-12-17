@@ -15,6 +15,12 @@
 // coherent at every frequency). The capsules are then mixed to left and right
 // by the array (pairs, Decca tree centre, Mid-Side decoding).
 //
+// Output formats (M6): the capsules are mixed to up to 8 output channels
+// (stereo, 5.1, 7.1 or binaural, spatial/MicArray.h). A binaural ear sums its
+// high part directly and the difference (low - high) through a one-pole
+// low-pass at 2c/a (the Brown and Duda head-shadow filter). Width works on the
+// left/right pairs (L/R, Ls/Rs, Lss/Rss).
+//
 // The late reverb is calibrated against the room: it starts around the median
 // arrival of the order-2 reflections, its delay lines follow the mean free path,
 // and its level follows the diffuse-field energy 4 pi c / V of the room
@@ -87,17 +93,26 @@ public:
   /** New target settings; applied smoothly by Process(). */
   void SetSettings(const ReverbSettings& settings);
 
-  /** Renders the wet signal (overwrites wetL/wetR). In-place use is allowed. */
+  /** Renders the wet signal, first two output channels (overwrites wetL/wetR). In-place use is allowed. */
   void Process(const float* inL, const float* inR, float* wetL, float* wetR, int nFrames)
   {
     Process(inL, inR, wetL, wetR, nullptr, nullptr, nFrames);
   }
 
+  /** Renders the wet signal and the spatialized direct sound (dry), first two output channels. */
+  void Process(const float* inL, const float* inR, float* wetL, float* wetR, float* dryL, float* dryR, int nFrames)
+  {
+    float* wet[spatial::kNumOutputs] = { wetL, wetR };
+    float* dry[spatial::kNumOutputs] = { dryL, dryR };
+    Process(inL, inR, wet, dryL && dryR ? dry : nullptr, nFrames);
+  }
+
   /**
-   * Renders the wet signal and the spatialized direct sound (dry), each in stereo.
-   * dryL/dryR may be null (the direct sound is then not rendered).
+   * Renders the wet signal and the direct sound into up to kNumOutputs channels
+   * (spatial::EOutputChannel order). A null channel pointer is skipped; dry may be
+   * null (the direct sound is then not rendered). Overwrites the outputs.
    */
-  void Process(const float* inL, const float* inR, float* wetL, float* wetR, float* dryL, float* dryR, int nFrames);
+  void Process(const float* inL, const float* inR, float* const* wet, float* const* dry, int nFrames);
 
   /** The current filter design and derived data (for tests and display). */
   const AttenuationDesign& GetDesign() const { return mDesign; }
@@ -132,9 +147,11 @@ private:
     double lateLow[kMaxCapsules][kMaxCapsules] {};
     double lateHigh[kMaxCapsules][kMaxCapsules] {};
     double mix[spatial::kNumOutputs][kMaxCapsules] {};
+    double mixLp[spatial::kNumOutputs][kMaxCapsules] {};
+    double shadowHz = 1248.;  // corner of the head-shadow low-pass (2c / a)
   };
 
-  void ProcessChunk(const float* inL, const float* inR, float* wetL, float* wetR, float* dryL, float* dryR, int n);
+  void ProcessChunk(const float* inL, const float* inR, float* const* wet, float* const* dry, int pos, int n);
   void UpdateLateMatrices(const MicArray& array, double speedOfSound);
   void UpdateDerived(bool snap);
   void UpdateSmoothed(int n, bool snap);
@@ -180,6 +197,10 @@ private:
   float mLateLow[kMaxCapsules][kMaxCapsules] {};
   float mLateHigh[kMaxCapsules][kMaxCapsules] {};
   float mMix[spatial::kNumOutputs][kMaxCapsules] {};
+  float mMixLp[spatial::kNumOutputs][kMaxCapsules] {};
+  float mShadowCoef = 0.f;
+  float mShadowWet[spatial::kNumOutputs] {};  // head-shadow low-pass states
+  float mShadowDry[spatial::kNumOutputs] {};
   float mCrossoverCoef = 0.f;
   std::array<float, kMaxCapsules> mCrossoverState {};
   double mCohLow[kMaxCapsules][kMaxCapsules] {};  // target coherences (for tests and display)

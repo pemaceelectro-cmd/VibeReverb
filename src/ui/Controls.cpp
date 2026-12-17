@@ -1,5 +1,7 @@
 // VibeReverb - custom IGraphics controls (see Controls.h).
 #include "ui/Controls.h"
+
+#include <chrono>
 #include "ui/Theme.h"
 
 #include "IGraphics.h"
@@ -734,6 +736,106 @@ void LiveText::Draw(IGraphics& g)
   if (mLast.empty())
     mLast = mGetText();
   g.DrawText(mText, mLast.c_str(), mRECT);
+}
+
+// ---------------------------------------------------------------------------
+// WarningBadge
+// ---------------------------------------------------------------------------
+
+WarningBadge::WarningBadge(const IRECT& bounds, std::function<std::pair<std::string, std::string>()> getState)
+: IControl(bounds)
+, mGetState(std::move(getState))
+{
+}
+
+bool WarningBadge::IsDirty()
+{
+  if (++mFrames < 15)
+    return IControl::IsDirty();
+  mFrames = 0;
+  const auto state = mGetState();
+  if (state.first != mShown || state.second != mTip)
+  {
+    mShown = state.first;
+    mTip = state.second;
+    SetTooltip(mTip.empty() ? nullptr : mTip.c_str());
+    return true;
+  }
+  return IControl::IsDirty();
+}
+
+void WarningBadge::Draw(IGraphics& g)
+{
+  if (mShown.empty())
+    return;
+  const IColor fill { 255, 251, 243, 243 };
+  const IColor border { 255, 227, 197, 197 };
+  g.FillRoundRect(fill, mRECT, 4.f);
+  g.DrawRoundRect(border, mRECT, 4.f);
+  // Triangle with an exclamation mark, drawn as vectors.
+  const float s = 11.f;
+  const float x0 = mRECT.L + 8.f, cy = mRECT.MH();
+  g.PathMoveTo(x0 + 0.5f * s, cy - 0.5f * s);
+  g.PathLineTo(x0 + s, cy + 0.45f * s);
+  g.PathLineTo(x0, cy + 0.45f * s);
+  g.PathClose();
+  g.PathStroke(th::kWarning, 1.3f);
+  g.DrawLine(th::kWarning, x0 + 0.5f * s, cy - 0.15f * s, x0 + 0.5f * s, cy + 0.12f * s, nullptr, 1.3f);
+  g.FillCircle(th::kWarning, x0 + 0.5f * s, cy + 0.3f * s, 0.8f);
+  g.DrawText(th::Body().WithFGColor(th::kWarning), mShown.c_str(), mRECT.GetReducedFromLeft(x0 - mRECT.L + s + 6.f));
+}
+
+// ---------------------------------------------------------------------------
+// ChannelMeters
+// ---------------------------------------------------------------------------
+
+ChannelMeters::ChannelMeters(const IRECT& bounds, std::function<std::vector<std::string>()> getNames, std::function<float(int)> getPeak)
+: IControl(bounds)
+, mGetNames(std::move(getNames))
+, mGetPeak(std::move(getPeak))
+{
+  mIgnoreMouse = true;
+}
+
+void ChannelMeters::Draw(IGraphics& g)
+{
+  const std::vector<std::string> names = mGetNames();
+  const int n = std::min(8, static_cast<int>(names.size()));
+  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  const float dt = mLastTime > 0. ? static_cast<float>(std::min(0.5, now - mLastTime)) : 0.f;
+  mLastTime = now;
+  constexpr float kFloorDb = -60.f;
+  constexpr float kLabelH = 36.f;
+  const IRECT area = mRECT.GetReducedFromBottom(kLabelH);
+  for (int i = 0; i < 8; i++)
+  {
+    const float peak = mGetPeak(i);
+    const float db = peak > 1e-6f ? 20.f * std::log10(peak) : -120.f;
+    mLevelDb[i] = std::max(db, mLevelDb[i] - 20.f * dt);
+    mHoldDb[i] = std::max(db, mHoldDb[i] - 6.f * dt);
+  }
+  if (n <= 0)
+    return;
+  const float cellW = area.W() / n;
+  const float barW = std::min(26.f, cellW - 12.f);
+  for (int i = 0; i < n; i++)
+  {
+    const IRECT cell = area.SubRectHorizontal(n, i);
+    const IRECT bar = cell.GetCentredInside(barW, area.H());
+    g.FillRect(th::kPanel, bar);
+    const float frac = std::clamp((mLevelDb[i] - kFloorDb) / -kFloorDb, 0.f, 1.f);
+    if (frac > 0.f)
+      g.FillRect(mLevelDb[i] > -0.1f ? th::kWarning : th::kAccent, bar.GetFromBottom(bar.H() * frac));
+    g.DrawRect(th::kLine, bar);
+    const IRECT label = IRECT(cell.L, area.B + 4.f, cell.R, area.B + 20.f);
+    g.DrawText(th::Value().WithFGColor(th::kText), names[i].c_str(), label);
+    char buf[24];
+    if (mHoldDb[i] <= kFloorDb)
+      std::snprintf(buf, sizeof(buf), "-inf");
+    else
+      std::snprintf(buf, sizeof(buf), "%.0f dB", mHoldDb[i]);
+    g.DrawText(th::Label().WithSize(11.f), buf, label.GetVShifted(16.f));
+  }
 }
 
 // ---------------------------------------------------------------------------

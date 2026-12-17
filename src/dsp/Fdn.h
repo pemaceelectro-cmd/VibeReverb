@@ -16,8 +16,10 @@
 // * H_i(z) is the 12-band attenuation cascade of AttenuationEq.h.
 // * Each line's delay is modulated by its own slow sine (quadrature oscillator).
 // * Left input/output use the even lines, right input/output the odd lines.
-//   A third output (for a centre capsule) takes every line with signs
-//   orthogonal to both, so the three outputs are mutually decorrelated.
+//   Further outputs (centre and surround capsules) take every line with Walsh
+//   sign patterns (-1)^popcount(i & mask), masks 4, 1, 5, 6, 7: orthogonal to
+//   the left and right outputs and to each other when N is a power of 2 and
+//   at least 8 (at N = 4, 12 and 24 they are only partly decorrelated).
 #pragma once
 
 #include "dsp/AttenuationEq.h"
@@ -80,7 +82,7 @@ public:
 
   void SetModulation(double rateHz, double depthMs);
 
-  static constexpr int kMaxOutputs = 3;
+  static constexpr int kMaxOutputs = 7;
 
   /** Adds the network's first nOut (<= kMaxOutputs) decorrelated outputs to out[0..nOut-1]. */
   void Process(const float* inL, const float* inR, float* const* out, int nOut, int n);
@@ -128,6 +130,7 @@ private:
   float mIoGain = 0.f;
   std::array<float, kMaxOrder> mSign {};
   std::array<float, kMaxOrder> mSign3 {}; // signs of the third output
+  float mSignX[4][kMaxOrder] {};          // signs of outputs 4 to 7
 };
 
 } // namespace vr::dsp

@@ -10,6 +10,7 @@
 #include "dsp/ReverbEngine.h"
 #include "dsp/Smoother.h"
 #include "dsp/Spectrum.h"
+#include "dsp/Surround.h"
 #include "state/History.h"
 #include "state/Parameters.h"
 
@@ -73,6 +74,10 @@ private:
   void ApplyMaterial(int surface, int materialIdx);
   void ApplyFactoryPreset(int index);
   void ApplyMicArray(int type);
+  /** Output channel names of the current format, as wide as the host bus allows. */
+  std::vector<std::string> OutputChannelNames() const;
+  /** Short text and tooltip of the fold-down warning (empty: the host bus is wide enough). */
+  std::pair<std::string, std::string> FoldDownWarning() const;
   /** The current array, around (0, 0, 0); yaw: the listener's or 0. */
   vr::spatial::MicArray CurrentMicArray(bool withYaw) const;
   std::string CurrentPresetName() const;
@@ -87,6 +92,11 @@ private:
   std::vector<std::pair<IControl*, std::function<IRECT(const IRECT&)>>> mLayout;
   std::vector<std::vector<IControl*>> mPages; // controls of each tab page
   int mSelectedPage = 0;
+  // Microphones page: controls shown only for some output formats (bit 1 << format).
+  static constexpr int kMicsPageIndex = 3;
+  std::vector<std::pair<IControl*, int>> mFormatControls;
+  int mShownFormat = -1;
+  void UpdateFormatPanels();
 
   // Equalizer page: which EQ is shown (false: Dry, true: Wet), the selected band
   // of each, and the band editor controls (retargeted to the selected band).
@@ -129,6 +139,12 @@ private:
   void SelectSlot(int slot);
   void CopySlot(); // active slot -> the other one
 
+  // Output channels (M6), written by the audio thread: host bus width, whether the
+  // format is folded down to it, and each channel's peak since the UI last read it.
+  std::atomic<bool> mFoldDown { false };
+  std::atomic<int> mOutChannels { 2 };
+  std::array<std::atomic<float>, vr::spatial::kNumOutputs> mChannelPeak {};
+
   // Share of the real-time budget used by ProcessBlock (smoothed), for the Engine page.
   std::atomic<float> mCpuLoad { 0.f };
 
@@ -138,9 +154,11 @@ private:
 #if IPLUG_DSP
   static constexpr int kChunk = 256; // processing chunk (float scratch buffers)
   vr::dsp::ReverbEngine mEngine;
-  vr::dsp::ParametricEq mEq[2]; // Dry, Wet
-  std::array<float, kChunk> mInL {}, mInR {}, mWetL {}, mWetR {}, mDryL {}, mDryR {};
-  vr::dsp::OnePoleSmoother mInputGain, mOutputGain, mDryGain, mWetGain, mBypassMix;
+  vr::dsp::ParametricEq mEq[2][vr::spatial::kNumOutputs / 2]; // Dry, Wet; one per channel pair
+  std::array<float, kChunk> mInL {}, mInR {};
+  std::array<std::array<float, kChunk>, vr::spatial::kNumOutputs> mWet {}, mDry {};
+  vr::dsp::LfeFilter mLfe;
+  vr::dsp::OnePoleSmoother mInputGain, mOutputGain, mDryGain, mWetGain, mBypassMix, mLfeGain;
   IPeakAvgSender<2> mInputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };
   IPeakAvgSender<2> mOutputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };
 #endif

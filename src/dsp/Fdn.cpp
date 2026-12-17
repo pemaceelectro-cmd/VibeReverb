@@ -77,6 +77,15 @@ void Fdn::SetOrder(int order)
     // Orthogonal to the left (even) and right (odd) vectors: within each, the
     // products of signs follow + - - + ..., which sums to zero.
     mSign3[i] = ((i / 4) % 2) ? -1.f : 1.f;
+    // Walsh patterns for outputs 3 to 6.
+    constexpr int kMasks[4] = { 1, 5, 6, 7 };
+    for (int m = 0; m < 4; m++)
+    {
+      int bits = i & kMasks[m], parity = 0;
+      for (; bits; bits >>= 1)
+        parity ^= bits & 1;
+      mSignX[m][i] = parity ? -1.f : 1.f;
+    }
   }
 
   // Oscillator start phases spread over the circle.
@@ -266,6 +275,13 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
       for (int i = 0; i < n; i++)
         cOut += mSign3[i] * y[i];
       out[2][s] += cOut * mIoGain * 0.70710678f; // N lines instead of N/2
+      for (int m = 0; m + 3 < nOut && m < 4; m++)
+      {
+        float v = 0.f;
+        for (int i = 0; i < n; i++)
+          v += mSignX[m][i] * y[i];
+        out[3 + m][s] += v * mIoGain * 0.70710678f;
+      }
     }
 
     // 4. Feedback through the orthogonal matrix, plus the input.

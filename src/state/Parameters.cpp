@@ -129,6 +129,34 @@ void InitParameters(iplug::IPluginBase& plugin)
   plugin.GetParam(kMicCentreOffset)->InitDouble("Centre mic forward", mics.centreOffsetM * 100., 0., 300., 1., "cm", 0, "Microphones");
   plugin.GetParam(kMicCentreLevel)->InitDouble("Centre mic level", mics.centreLevelDb, -24., 6., 0.1, "dB", 0, "Microphones");
   plugin.GetParam(kDryMode)->InitEnum("Dry signal", 0, { "Spatialized", "Raw input" }, 0, "Mix");
+  // Surround and binaural (M6)
+  plugin.GetParam(kOutputFormat)->InitEnum("Output format", 0, { "Stereo", "5.1", "7.1", "Binaural" }, 0, "Microphones");
+  plugin.GetParam(kSurFrontSpacing)->InitDouble("Front spacing", mics.frontSpacingM * 100., 0., 400., 1., "cm", 0, "Microphones");
+  plugin.GetParam(kSurCentreForward)->InitDouble("Front centre forward", mics.frontCentreM * 100., 0., 300., 1., "cm", 0, "Microphones");
+  plugin.GetParam(kSurSideSpacing)->InitDouble("Side spacing", mics.sideSpacingM * 100., 0., 800., 1., "cm", 0, "Microphones");
+  plugin.GetParam(kSurRearSpacing)->InitDouble("Rear spacing", mics.rearSpacingM * 100., 0., 800., 1., "cm", 0, "Microphones");
+  plugin.GetParam(kSurRearDistance)->InitDouble("Rear distance", mics.rearDistanceM * 100., 0., 1500., 1., "cm", 0, "Microphones");
+  plugin.GetParam(kSurRearPattern)->InitDouble("Rear pattern", mics.rearPattern, 0., 1., 0.01, "", 0, "Microphones");
+  plugin.GetParam(kSurRearPattern)->SetDisplayFunc([](double value, WDL_String& str) {
+    for (const auto& p : spatial::StandardPatterns())
+      if (std::abs(value - p.p) < 0.005)
+      {
+        str.Set(p.name);
+        return;
+      }
+    str.SetFormatted(32, "%.2f", value);
+  });
+  plugin.GetParam(kSurRearAngle)->InitDouble("Rear angle", mics.rearAngleDeg, 90., 180., 1., "deg", 0, "Microphones",
+                                             IParam::ShapeLinear(), IParam::kUnitDegrees);
+  plugin.GetParam(kLfeOn)->InitBool("LFE", false, "", 0, "Microphones", "Off", "On");
+  plugin.GetParam(kLfeCutoff)->InitDouble("LFE low-pass", 120., 40., 250., 1., "Hz", 0, "Microphones", IParam::ShapeExp(),
+                                          IParam::kUnitFrequency);
+  plugin.GetParam(kLfeLevel)->InitDouble("LFE level", 0., -24., 12., 0.1, "dB", 0, "Microphones");
+  plugin.GetParam(kHeadRadius)->InitDouble("Head radius", mics.headRadiusM * 100., 6., 12., 0.01, "cm", 0, "Microphones");
+  plugin.GetParam(kTorsoEcho)->InitBool("Torso echo", mics.torsoEcho, "", 0, "Microphones", "Off", "On");
+  plugin.GetParam(kPinna)->InitBool("Pinna echoes", mics.pinna, "", 0, "Microphones", "Off", "On");
+  plugin.GetParam(kPinnaSize)->InitPercentage("Pinna size", mics.pinnaSize * 100., 50., 150.);
+  plugin.GetParam(kPinnaAmount)->InitPercentage("Pinna amount", mics.pinnaAmount * 100.);
 
   // --- Equalizers (M4) ---
   plugin.GetParam(kBypass)->InitBool("Bypass", false, "", 0, "", "Off", "On");
