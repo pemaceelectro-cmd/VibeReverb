@@ -90,7 +90,7 @@ inline constexpr int kAbsFirst[3] = { kAbsWallsFirst, kAbsCeilingFirst, kAbsFloo
 inline constexpr int kFdnOrderValues[] = { 4, 8, 12, 16, 24, 32 };
 
 /** Version of the state chunk written by SerializeState(). Increment when the layout changes. */
-constexpr int kStateVersion = 1;
+constexpr int kStateVersion = 2; // 2: A/B slots after the parameters
 
 /** Declares every parameter: name, range, default, unit and display shape. */
 void InitParameters(iplug::IPluginBase& plugin);

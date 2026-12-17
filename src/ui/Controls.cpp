@@ -325,7 +325,7 @@ void ZoomMenu::Draw(IGraphics& g)
   g.DrawRoundRect(th::kLine, mRECT, 4.f);
 
   char str[32];
-  std::snprintf(str, sizeof(str), "Zoom %d %%", static_cast<int>(mGetZoom() * 100.f + 0.5f));
+  std::snprintf(str, sizeof(str), "%d %%", static_cast<int>(mGetZoom() * 100.f + 0.5f));
   g.DrawText(th::Value(), str, mRECT.GetReducedFromRight(14.f));
 
   // Small "v" arrow on the right
@@ -598,6 +598,108 @@ void PresetMenu::OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx)
   const IPopupMenu::Item* item = pSelectedMenu->GetChosenItem();
   if (item && item->GetTag() >= 0 && mOnChoose)
     mOnChoose(item->GetTag());
+}
+
+// ---------------------------------------------------------------------------
+// IconButton
+// ---------------------------------------------------------------------------
+
+IconButton::IconButton(const IRECT& bounds, Icon icon, std::function<void()> onClick, std::function<bool()> enabled)
+: IControl(bounds)
+, mIcon(icon)
+, mOnClick(std::move(onClick))
+, mEnabled(std::move(enabled))
+{
+}
+
+bool IconButton::IsDirty()
+{
+  const bool en = !mEnabled || mEnabled();
+  if (en != mShownEnabled)
+    return true;
+  return IControl::IsDirty();
+}
+
+void IconButton::Draw(IGraphics& g)
+{
+  mShownEnabled = !mEnabled || mEnabled();
+  if (mMouseIsOver && mShownEnabled)
+    g.FillRoundRect(th::kHover, mRECT, 4.f);
+  g.DrawRoundRect(th::kLine, mRECT, 4.f);
+  const IColor c = mShownEnabled ? th::kText : th::kLine;
+  const float cx = mRECT.MW(), cy = mRECT.MH();
+  const float r = 0.25f * std::min(mRECT.W(), mRECT.H());
+  switch (mIcon)
+  {
+  case Icon::Prev:
+    g.FillTriangle(c, cx + 0.6f * r, cy - r, cx + 0.6f * r, cy + r, cx - 0.8f * r, cy);
+    break;
+  case Icon::Next:
+    g.FillTriangle(c, cx - 0.6f * r, cy - r, cx - 0.6f * r, cy + r, cx + 0.8f * r, cy);
+    break;
+  case Icon::Undo:
+  case Icon::Redo:
+  {
+    // A half circle over the top (iPlug2 arcs: 0 degrees is up, clockwise),
+    // with an arrow head pointing down at the left end (undo) or right end (redo).
+    const float s = mIcon == Icon::Undo ? -1.f : 1.f;
+    const float y0 = cy + 0.35f * r;
+    g.DrawArc(c, cx, y0, r, -90.f, 90.f, nullptr, 1.5f);
+    const float ax = cx + s * r;
+    g.FillTriangle(c, ax - 0.5f * r, y0, ax + 0.5f * r, y0, ax, y0 + 0.6f * r);
+    break;
+  }
+  case Icon::Copy:
+    g.DrawRect(c, IRECT(cx - r, cy - 0.6f * r, cx + 0.35f * r, cy + r), nullptr, 1.5f);
+    g.DrawRect(c, IRECT(cx - 0.35f * r, cy - r, cx + r, cy + 0.6f * r), nullptr, 1.5f);
+    break;
+  }
+}
+
+void IconButton::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  if ((!mEnabled || mEnabled()) && mOnClick)
+    mOnClick();
+  SetDirty(false);
+}
+
+// ---------------------------------------------------------------------------
+// ABSwitch
+// ---------------------------------------------------------------------------
+
+ABSwitch::ABSwitch(const IRECT& bounds, std::function<int()> getActive, std::function<void(int)> onSelect)
+: IControl(bounds)
+, mGetActive(std::move(getActive))
+, mOnSelect(std::move(onSelect))
+{
+}
+
+bool ABSwitch::IsDirty()
+{
+  return mGetActive() != mShown || IControl::IsDirty();
+}
+
+void ABSwitch::Draw(IGraphics& g)
+{
+  mShown = mGetActive();
+  static const char* names[2] = { "A", "B" };
+  for (int i = 0; i < 2; i++)
+  {
+    const IRECT r = mRECT.SubRectHorizontal(2, i);
+    if (i == mShown)
+      g.FillRect(th::kAccentSoft, r);
+    g.DrawText(th::Value().WithFGColor(i == mShown ? th::kAccent : th::kTextSecondary), names[i], r);
+  }
+  g.DrawRoundRect(th::kLine, mRECT, 4.f);
+  g.DrawLine(th::kLine, mRECT.MW(), mRECT.T, mRECT.MW(), mRECT.B);
+}
+
+void ABSwitch::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  const int i = x < mRECT.MW() ? 0 : 1;
+  if (i != mGetActive())
+    mOnSelect(i);
+  SetDirty(false);
 }
 
 // ---------------------------------------------------------------------------

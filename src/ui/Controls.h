@@ -218,6 +218,40 @@ private:
   IPopupMenu mMenu;
 };
 
+/** Small square button with a vector icon (no font glyphs needed). */
+class IconButton final : public IControl
+{
+public:
+  enum class Icon { Prev, Next, Undo, Redo, Copy };
+  IconButton(const IRECT& bounds, Icon icon, std::function<void()> onClick, std::function<bool()> enabled = nullptr);
+
+  void Draw(IGraphics& g) override;
+  bool IsDirty() override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+
+private:
+  Icon mIcon;
+  std::function<void()> mOnClick;
+  std::function<bool()> mEnabled;
+  bool mShownEnabled = true;
+};
+
+/** Two-segment "A | B" switch; the active slot comes from a function. */
+class ABSwitch final : public IControl
+{
+public:
+  ABSwitch(const IRECT& bounds, std::function<int()> getActive, std::function<void(int)> onSelect);
+
+  void Draw(IGraphics& g) override;
+  bool IsDirty() override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+
+private:
+  std::function<int()> mGetActive;
+  std::function<void(int)> mOnSelect;
+  int mShown = 0;
+};
+
 /** Text read from a function a few times per second (e.g. the CPU load). */
 class LiveText final : public IControl
 {

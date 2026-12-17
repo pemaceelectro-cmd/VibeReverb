@@ -13,7 +13,7 @@ It combines:
 
 ## Status
 
-Milestone **M4 (equalizers and mix)**: the plug-in builds as VST3, CLAP and a standalone app.
+Milestone **M5 (interface), in progress**: the plug-in builds as VST3, CLAP and a standalone app.
 
 * **Room** tab: a rectangular room on a plan view. You can drag the source, the listener and the walls, and type every value. The tab also sets the source and listener heights, the stereo source width, the listener direction, and the air temperature and humidity.
 * **Materials** tab: walls, ceiling and floor, each from a library of 16 materials or edited per band (12 absorption coefficients). The tab shows the room's RT60 per band (Eyring or Sabine, with ISO 9613-1 air absorption).
@@ -24,11 +24,12 @@ Milestone **M4 (equalizers and mix)**: the plug-in builds as VST3, CLAP and a st
 * **Equalizer** tab: two 12-band parametric equalizers, one on the dry path and one on the reverb. The band types are bell, shelves, high-pass and low-pass (12 to 48 dB/oct), notch, band-pass and tilt. You edit them on a graph with a live spectrum analyzer: double-click to add a band, drag it, use the wheel for Q, right-click for the type. Alt+click or *Solo* lets you hear a single band's region.
 * **Mix** tab: dry, wet, early and late levels, pre-delay, spatialization and width. It also has the dry signal options; *Direct sound in wet* sends the spatialized direct sound through the reverb path.
 * Every change is click-free (all values smoothed, structural changes crossfaded), and this is checked by tests.
-* Every value can be typed with the keyboard.
+* Every value can be typed with the keyboard: click a number.
+* **Undo/redo** (Ctrl+Z, Ctrl+Y, 50 steps) and **A/B comparison** in the header, with previous/next preset buttons. The A/B slots are saved with the session.
 * **Presets** menu in the header: 7 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral), each in a Neutral, Warm or Bright version. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
 * CPU use at 48 kHz (early and late, stereo, ORTF): about 3.3 % of one core with 16 lines, and 4.6 % with 32 lines.
 
-Undo/redo, A/B, surround, binaural and the 3D waterfall come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Surround, binaural and the 3D waterfall come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 

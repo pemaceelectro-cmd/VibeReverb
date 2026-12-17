@@ -467,7 +467,7 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 
 Still open: whether the Standalone APP target ships in releases or only in development builds.
 
-### 15.1 Implementation notes (M1 to M4, 2026-12-17)
+### 15.1 Implementation notes (M1 to M5, 2026-12-17)
 
 These choices were made while building M1 and M2. They refine the plan above.
 
@@ -491,6 +491,11 @@ These choices were made while building M1 and M2. They refine the plan above.
   * the late matrices, the output mixes and the early and late gains are smoothed like the other derived values;
   * the direct path's air filter is always in circuit (flat at 0 %), and a new design crossfades from the previous one.
 * **Old states.** A state saved by an earlier version has fewer parameters: the missing ones take their defaults, and the load succeeds.
+* **Keyboard entry (M5).** Every number shown for a parameter can be typed: knob values, value fields, the EQ band editor, and the band frequencies on the Materials tab (now fields, as on the Decay tab). Computed read-outs (room RT60, CPU) are not editable.
+* **Undo/redo (M5).** `src/state/History.h`: 50 snapshots of every parameter (normalized). An edit is recorded when no gesture is active and the values have been still for 0.4 s, so a wheel spin or a typed value is one step; every UI edit is seen through `SendParameterValueFromUI`. Changes that do not come from the UI (host automation, a state loaded by the host) are adopted without a step, so undo never reverts them. Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z, and two header buttons.
+* **A/B (M5).** Two complete settings; a slot never used starts as a copy of the other. Switching is one undo step. The copy button copies the current settings to the other slot. The state chunk (version 2) stores the active slot and the other slot's values after the parameters.
+* **Header (M5).** Name, previous / preset / next, A|B and copy, undo and redo on the left; input mute (standalone only), zoom and the IN/OUT meters stacked on the right, so the row fits at 800 px. Icons are drawn as vectors (no font glyphs).
+* **Mock-ups (M5).** A canvas of the 8 tabs at 900×650 is the design review of §9.1b; the UI work after the header waits for its approval.
 
 ---
 

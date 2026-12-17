@@ -29,6 +29,10 @@
 
 namespace th = vr::theme;
 
+// The API class (iPlug2 defines Plugin per format). Inside VibeReverb the name
+// "Plugin" can resolve to a base of that class (CLAP), so the alias is taken here.
+using PluginApiBase = Plugin;
+
 namespace {
 
 /** Converts a Dry/Wet level in dB to a linear gain; the bottom of the range mutes. */
@@ -139,7 +143,19 @@ bool VibeReverb::SerializeState(IByteChunk& chunk) const
   chunk.Put(&h);
   chunk.Put(&zoom);
 #endif
-  return SerializeParams(chunk);
+  if (!SerializeParams(chunk))
+    return false;
+
+  // Version 2: A/B. The active slot, then the other slot's values (empty if never used).
+  std::lock_guard<std::mutex> lock(mSlotMutex);
+  int active = mActiveSlot;
+  chunk.Put(&active);
+  const auto& other = mSlots[1 - mActiveSlot];
+  int count = static_cast<int>(other.size());
+  chunk.Put(&count);
+  for (double v : other)
+    chunk.Put(&v);
+  return true;
 }
 
 int VibeReverb::UnserializeState(const IByteChunk& chunk, int startPos)
@@ -165,8 +181,121 @@ int VibeReverb::UnserializeState(const IByteChunk& chunk, int startPos)
   // parameters missing from the chunk take their defaults. UnserializeParams
   // returns -1 when the chunk ends early, which is expected for such a state.
   DefaultParamValues();
-  const int end = UnserializeParams(chunk, pos);
-  return end < 0 ? chunk.Size() : end;
+  int end = UnserializeParams(chunk, pos);
+  if (end < 0)
+    return chunk.Size();
+
+  std::lock_guard<std::mutex> lock(mSlotMutex);
+  mActiveSlot = 0;
+  mSlots[0].clear();
+  mSlots[1].clear();
+  if (version >= 2)
+  {
+    int active = 0, count = 0;
+    end = chunk.Get(&active, end);
+    end = chunk.Get(&count, end);
+    if (end < 0 || active < 0 || active > 1 || count < 0 || count > 100000)
+      return chunk.Size();
+    std::vector<double> other;
+    for (int i = 0; i < count && end >= 0; i++)
+    {
+      double v = 0.;
+      end = chunk.Get(&v, end);
+      other.push_back(v);
+    }
+    if (end < 0)
+      return chunk.Size();
+        mActiveSlot = active;
+    mSlots[1 - active] = std::move(other);
+  }
+  return end;
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots, A/B and the edit hooks of the undo history
+// ---------------------------------------------------------------------------
+
+vr::ParamHistory::Snapshot VibeReverb::TakeSnapshot() const
+{
+  vr::ParamHistory::Snapshot s(NParams());
+  for (int i = 0; i < NParams(); i++)
+    s[i] = GetParam(i)->GetNormalized();
+  return s;
+}
+
+void VibeReverb::ApplySnapshot(const vr::ParamHistory::Snapshot& s)
+{
+  mApplyingSnapshot = true;
+  for (int i = 0; i < NParams() && i < static_cast<int>(s.size()); i++)
+  {
+    if (GetParam(i)->GetNormalized() == s[i])
+      continue;
+    BeginInformHostOfParamChangeFromUI(i);
+    SendParameterValueFromUI(i, s[i]);
+    SendParameterValueFromDelegate(i, s[i], true);
+    EndInformHostOfParamChangeFromUI(i);
+  }
+  mApplyingSnapshot = false;
+}
+
+void VibeReverb::SelectSlot(int slot)
+{
+  if (slot == mActiveSlot || slot < 0 || slot > 1)
+    return;
+  std::vector<double> target;
+  {
+    std::lock_guard<std::mutex> lock(mSlotMutex);
+    mSlots[mActiveSlot] = TakeSnapshot();
+    // A slot never used starts as a copy of the other one.
+    if (mSlots[slot].empty())
+      mSlots[slot] = mSlots[mActiveSlot];
+    target = mSlots[slot];
+    mActiveSlot = slot;
+  }
+  // Parameters added after the slot was saved keep their current values.
+  for (int i = static_cast<int>(target.size()); i < NParams(); i++)
+    target.push_back(GetParam(i)->GetNormalized());
+  ApplySnapshot(target);
+#if IPLUG_EDITOR
+  mEditPending = true; // the switch is one undo step
+  mLastEditTime = 0.;
+#endif
+}
+
+void VibeReverb::CopySlot()
+{
+  std::lock_guard<std::mutex> lock(mSlotMutex);
+  mSlots[1 - mActiveSlot] = TakeSnapshot();
+}
+
+void VibeReverb::SendParameterValueFromUI(int paramIdx, double normalizedValue)
+{
+#if IPLUG_EDITOR
+  if (!mApplyingSnapshot)
+  {
+    mEditPending = true;
+    mLastEditTime = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  }
+#endif
+  PluginApiBase::SendParameterValueFromUI(paramIdx, normalizedValue);
+}
+
+void VibeReverb::BeginInformHostOfParamChangeFromUI(int paramIdx)
+{
+#if IPLUG_EDITOR
+  if (!mApplyingSnapshot)
+    mGestureDepth++;
+#endif
+  PluginApiBase::BeginInformHostOfParamChangeFromUI(paramIdx);
+}
+
+void VibeReverb::EndInformHostOfParamChangeFromUI(int paramIdx)
+{
+#if IPLUG_EDITOR
+  if (!mApplyingSnapshot && mGestureDepth > 0)
+    mGestureDepth--;
+#endif
+  PluginApiBase::EndInformHostOfParamChangeFromUI(paramIdx);
 }
 
 // ---------------------------------------------------------------------------
@@ -216,6 +345,61 @@ void VibeReverb::ResizeToWindow(int windowWidth, int windowHeight)
   }
 
   pGraphics->Resize(static_cast<int>(layoutW), static_cast<int>(layoutH), zoom, false);
+}
+
+void VibeReverb::UpdateHistory()
+{
+  // Record a finished edit, or silently adopt changes that did not come from
+  // the UI (host automation, a state or preset loaded by the host).
+  if (mGestureDepth > 0)
+    return;
+  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+  if (mEditPending)
+  {
+    if (now - mLastEditTime < kUndoQuietS)
+      return;
+    mEditPending = false;
+    mHistory.Push(TakeSnapshot());
+  }
+  else
+  {
+    const auto snap = TakeSnapshot();
+    if (mHistory.Empty() || snap != mHistory.Current())
+      mHistory.ReplaceCurrent(snap);
+  }
+}
+
+void VibeReverb::Undo()
+{
+  UpdateHistory();
+  if (mEditPending)
+  {
+    // An edit has not been recorded yet: record it now, so that undo reverts it.
+    mEditPending = false;
+    mHistory.Push(TakeSnapshot());
+  }
+  if (const auto* s = mHistory.Undo())
+    ApplySnapshot(*s);
+}
+
+void VibeReverb::Redo()
+{
+  if (mEditPending)
+    return; // a new edit has replaced what could be redone
+  if (const auto* s = mHistory.Redo())
+    ApplySnapshot(*s);
+}
+
+void VibeReverb::StepPreset(int delta)
+{
+  int current = -1;
+  const std::string name = CurrentPresetName();
+  for (int i = 0; i < vr::kNumFactoryPresets; i++)
+    if (vr::FactoryPresetName(i) == name)
+      current = i;
+  const int next = current < 0 ? (delta > 0 ? 0 : vr::kNumFactoryPresets - 1)
+                               : (current + delta + vr::kNumFactoryPresets) % vr::kNumFactoryPresets;
+  ApplyFactoryPreset(next);
 }
 
 void VibeReverb::RetargetEqEditor()
@@ -413,10 +597,22 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     return IRECT(b.L + m, tabs(b).B + m, b.R - m, strip(b).T - m);
   };
 
-  // --- Header: name, zoom and meters ---
-  place(new ITextControl(IRECT(), PLUG_NAME, th::Title(), COLOR_TRANSPARENT),
-        [header](const IRECT& b) { return header(b).GetFromLeft(96.f); });
-  // Preset list next to the name (the manufacturer is shown in the window and in the host).
+  // --- Header ---
+  // Left:  name | < preset > | A B copy | undo redo
+  // Right: [input mute, standalone only] zoom | IN and OUT meters stacked
+  // Every box is 28 px high and sits on the 8 px grid; the row fits at 800 px.
+  auto hbox = [header](float x, float w) {
+    return [header, x, w](const IRECT& b) { return header(b).GetFromLeft(x + w).GetFromRight(w).GetCentredInside(w, 28.f); };
+  };
+  auto hboxR = [header](float x, float w) { // x from the right edge
+    return [header, x, w](const IRECT& b) { return header(b).GetFromRight(x + w).GetFromLeft(w).GetCentredInside(w, 28.f); };
+  };
+  place(new ITextControl(IRECT(), PLUG_NAME, th::Title().WithAlign(EAlign::Near), COLOR_TRANSPARENT),
+        [header](const IRECT& b) { return header(b).GetFromLeft(88.f); });
+
+  static constexpr float kPresetX = 88.f, kPresetW = 152.f, kArrowW = 24.f;
+  place(new IconButton(IRECT(), IconButton::Icon::Prev, [this]() { StepPreset(-1); }), hbox(kPresetX, kArrowW))
+    ->SetTooltip("Previous factory preset");
   {
     std::vector<PresetMenu::Category> categories;
     for (int space = 0; space < static_cast<int>(vr::FactorySpaces().size()); space++)
@@ -428,8 +624,24 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     }
     place(new PresetMenu(IRECT(), std::move(categories), [this](int i) { ApplyFactoryPreset(i); },
                          [this]() { return CurrentPresetName(); }),
-          [header](const IRECT& b) { return header(b).GetReducedFromLeft(104.f).GetFromLeft(208.f).GetCentredInside(208.f, 28.f); });
+          hbox(kPresetX + kArrowW + 4.f, kPresetW));
   }
+  place(new IconButton(IRECT(), IconButton::Icon::Next, [this]() { StepPreset(1); }), hbox(kPresetX + kArrowW + kPresetW + 8.f, kArrowW))
+    ->SetTooltip("Next factory preset");
+
+  static constexpr float kAbX = kPresetX + 2.f * kArrowW + kPresetW + 8.f + 16.f;
+  place(new ABSwitch(IRECT(), [this]() { return mActiveSlot; }, [this](int slot) { SelectSlot(slot); }), hbox(kAbX, 56.f))
+    ->SetTooltip("A/B comparison: two complete settings; click the other letter to switch");
+  place(new IconButton(IRECT(), IconButton::Icon::Copy, [this]() { CopySlot(); }), hbox(kAbX + 60.f, 28.f))
+    ->SetTooltip("Copy the current settings to the other slot (A to B, or B to A)");
+
+  static constexpr float kUndoX = kAbX + 60.f + 28.f + 16.f;
+  place(new IconButton(IRECT(), IconButton::Icon::Undo, [this]() { Undo(); }, [this]() { return mHistory.CanUndo() || mEditPending; }),
+        hbox(kUndoX, 28.f))
+    ->SetTooltip("Undo (Ctrl+Z)");
+  place(new IconButton(IRECT(), IconButton::Icon::Redo, [this]() { Redo(); }, [this]() { return mHistory.CanRedo() && !mEditPending; }),
+        hbox(kUndoX + 32.f, 28.f))
+    ->SetTooltip("Redo (Ctrl+Y or Ctrl+Shift+Z)");
 
   const IVStyle meterStyle = DEFAULT_STYLE
     .WithShowLabel(false)
@@ -441,21 +653,22 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     .WithColor(kHL, th::kLine)
     .WithColor(kFR, th::kLine);
 
-  // Right side, from right to left: OUT meter, its label, IN meter, its label, zoom.
-  auto meterBox = [header](const IRECT& b, int slot) {
-    // slot 0 = OUT meter, 1 = IN meter; each slot is 32 px label + 96 px meter.
-    return header(b).GetFromRight(132.f).GetHShifted(-140.f * slot).GetCentredInside(132.f, 20.f);
+  // Meters: IN above OUT, each a 10 px bar after a 28 px label.
+  static constexpr float kMeterW = 120.f;
+  auto meterRow = [header](const IRECT& b, int row) {
+    const IRECT box = header(b).GetFromRight(kMeterW).GetCentredInside(kMeterW, 28.f);
+    return box.SubRectVertical(2, row).GetCentredInside(kMeterW, 12.f);
   };
-  place(new ITextControl(IRECT(), "OUT", th::Value(EAlign::Far).WithFGColor(th::kTextSecondary), COLOR_TRANSPARENT),
-        [meterBox](const IRECT& b) { return meterBox(b, 0).GetFromLeft(28.f); });
+  place(new ITextControl(IRECT(), "IN", th::Label(EAlign::Near).WithSize(11.f), COLOR_TRANSPARENT),
+        [meterRow](const IRECT& b) { return meterRow(b, 0).GetFromLeft(28.f); });
   place(new IVPeakAvgMeterControl<2>(IRECT(), "", meterStyle, EDirection::Horizontal),
-        [meterBox](const IRECT& b) { return meterBox(b, 0).GetReducedFromLeft(40.f); }, kCtrlTagOutputMeter)
-    ->SetTooltip("Output level (peak and RMS)");
-  place(new ITextControl(IRECT(), "IN", th::Value(EAlign::Far).WithFGColor(th::kTextSecondary), COLOR_TRANSPARENT),
-        [meterBox](const IRECT& b) { return meterBox(b, 1).GetFromLeft(28.f); });
-  place(new IVPeakAvgMeterControl<2>(IRECT(), "", meterStyle, EDirection::Horizontal),
-        [meterBox](const IRECT& b) { return meterBox(b, 1).GetReducedFromLeft(40.f); }, kCtrlTagInputMeter)
+        [meterRow](const IRECT& b) { return meterRow(b, 0).GetReducedFromLeft(28.f); }, kCtrlTagInputMeter)
     ->SetTooltip("Input level (peak and RMS)");
+  place(new ITextControl(IRECT(), "OUT", th::Label(EAlign::Near).WithSize(11.f), COLOR_TRANSPARENT),
+        [meterRow](const IRECT& b) { return meterRow(b, 1).GetFromLeft(28.f); });
+  place(new IVPeakAvgMeterControl<2>(IRECT(), "", meterStyle, EDirection::Horizontal),
+        [meterRow](const IRECT& b) { return meterRow(b, 1).GetReducedFromLeft(28.f); }, kCtrlTagOutputMeter)
+    ->SetTooltip("Output level (peak and RMS)");
 
   place(new ZoomMenu(IRECT(),
                      [this]() { return GetUI() ? GetUI()->GetDrawScale() : 1.f; },
@@ -463,14 +676,31 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
                        if (IGraphics* pUI = GetUI())
                          pUI->Resize(pUI->Width(), pUI->Height(), zoom);
                      }),
-        [header](const IRECT& b) { return header(b).GetFromRight(88.f).GetHShifted(-2.f * 140.f).GetCentredInside(84.f, 28.f); });
+        hboxR(kMeterW + 16.f, 64.f));
 
 #if defined(APP_API)
-  place(new TextToggle(IRECT(), "Input muted", "Input on",
+  place(new TextToggle(IRECT(), "Input off", "Input on",
                        [this](bool on) { mAppInputEnabled = on; }, mAppInputEnabled.load()),
-        [header](const IRECT& b) { return header(b).GetFromRight(100.f).GetHShifted(-2.f * 140.f - 92.f).GetCentredInside(96.f, 28.f); })
+        hboxR(kMeterW + 16.f + 64.f + 8.f, 72.f))
     ->SetTooltip("Standalone only: mutes the input, for example to stop microphone feedback");
 #endif
+
+  // Keyboard: undo and redo while the UI has focus.
+  pGraphics->SetKeyHandlerFunc([this](const IKeyPress& key, bool isUp) {
+    if (isUp || !key.C)
+      return false;
+    if (key.VK == kVK_Z && !key.S)
+    {
+      Undo();
+      return true;
+    }
+    if (key.VK == kVK_Y || (key.VK == kVK_Z && key.S))
+    {
+      Redo();
+      return true;
+    }
+    return false;
+  });
 
   // Separators under the header and the tabs, and above the knob strip.
   place(new Fill(IRECT(), th::kLine), [](const IRECT& b) { return b.GetFromTop(th::kHeaderHeight).GetFromBottom(1.f); });
@@ -569,11 +799,10 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     page.push_back(place(new ITextControl(IRECT(), "Absorption coefficient per band (0 = reflects everything, 1 = absorbs everything)",
                                           th::Label(EAlign::Near), COLOR_TRANSPARENT),
                          [content](const IRECT& b) { return content(b).GetFromTop(20.f); }));
-    // Band frequencies above the columns.
+    // Band frequencies above the columns (editable here too, like on the Decay tab).
     for (int k = 0; k < kBands; k++)
     {
-      page.push_back(place(new LiveText(IRECT(), [this, k]() { return FormatHz(GetParam(vr::kBandFreqFirst + k)->Value()); },
-                                        th::Label()),
+      page.push_back(place(new ValueField(IRECT(), vr::kBandFreqFirst + k),
                            [bandCell, k](const IRECT& b) { return bandCell(b, 0, k).GetVShifted(-4.f); }));
     }
     static const char* kSurfaces[3] = { "Walls", "Ceiling", "Floor" };
@@ -1071,10 +1300,16 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   }
 }
 
+#endif // IPLUG_DSP
+
 void VibeReverb::OnIdle()
 {
+#if IPLUG_DSP
   mInputMeterSender.TransmitData(*this);
   mOutputMeterSender.TransmitData(*this);
+#endif
+#if IPLUG_EDITOR
+  if (GetUI())
+    UpdateHistory();
+#endif
 }
-
-#endif // IPLUG_DSP

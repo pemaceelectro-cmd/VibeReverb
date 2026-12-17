@@ -18,6 +18,8 @@
 #include "state/FactoryPresets.h"
 #include "spatial/MicArray.h"
 #include "dsp/ParametricEq.h"
+#include "dsp/Spectrum.h"
+#include "state/History.h"
 
 #include <algorithm>
 #include <chrono>
@@ -977,4 +979,45 @@ int main(int argc, char** argv)
     PrintEnvelope();
 
   return vrtest::FailureCount() ? 1 : 0;
+}
+
+TEST_CASE("Undo history: push, undo, redo, branch and limit")
+{
+  vr::ParamHistory h;
+  h.Reset({ 0. });
+  CHECK(!h.CanUndo());
+  CHECK(!h.Push({ 0. })); // no change, no entry
+  CHECK(h.Push({ 1. }));
+  CHECK(h.Push({ 2. }));
+  const auto* s = h.Undo();
+  CHECK(s && (*s)[0] == 1.);
+  s = h.Undo();
+  CHECK(s && (*s)[0] == 0.);
+  CHECK(!h.Undo());
+  s = h.Redo();
+  CHECK(s && (*s)[0] == 1.);
+  CHECK(h.Push({ 5. }));  // a new edit drops the redo branch
+  CHECK(!h.CanRedo());
+  h.ReplaceCurrent({ 6. }); // a host change is adopted without a new step
+  s = h.Undo();
+  CHECK(s && (*s)[0] == 1.);
+  for (int i = 0; i < 200; i++)
+    h.Push({ 10. + i });
+  int steps = 0;
+  while (h.Undo())
+    steps++;
+  CHECK_MSG(steps == static_cast<int>(vr::ParamHistory::kMaxUndo), "undo steps %d", steps);
+}
+
+TEST_CASE("Spectrum: a full-scale sine reads 0 dB at its bin")
+{
+  constexpr int n = 4096;
+  std::vector<float> x(n);
+  const double fs = 48000., f = 48000. * 200. / n; // exactly on bin 200
+  for (int i = 0; i < n; i++)
+    x[i] = static_cast<float>(std::sin(2. * vr::dsp::kPi * f * i / fs));
+  std::vector<float> db;
+  vr::dsp::ComputeSpectrumDb(x, db);
+  CHECK_MSG(std::abs(db[200]) < 0.1, "peak %.2f dB", db[200]);
+  CHECK_MSG(db[400] < -80.f, "far bin %.1f dB", db[400]);
 }

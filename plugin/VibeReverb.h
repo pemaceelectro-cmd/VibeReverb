@@ -10,11 +10,13 @@
 #include "dsp/ReverbEngine.h"
 #include "dsp/Smoother.h"
 #include "dsp/Spectrum.h"
+#include "state/History.h"
 #include "state/Parameters.h"
 
 #include <array>
 #include <atomic>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -51,8 +53,13 @@ public:
 #if IPLUG_DSP
   void ProcessBlock(sample** inputs, sample** outputs, int nFrames) override;
   void OnReset() override;
-  void OnIdle() override;
 #endif
+  void OnIdle() override;
+
+  // Every UI edit goes through these: they feed the undo history.
+  void SendParameterValueFromUI(int paramIdx, double normalizedValue) override;
+  void BeginInformHostOfParamChangeFromUI(int paramIdx) override;
+  void EndInformHostOfParamChangeFromUI(int paramIdx) override;
 
 private:
 #if IPLUG_EDITOR
@@ -83,6 +90,19 @@ private:
 
   // Equalizer page: which EQ is shown (false: Dry, true: Wet), the selected band
   // of each, and the band editor controls (retargeted to the selected band).
+  // Undo/redo (UI thread). An edit is recorded once no gesture is active and the
+  // values have been still for kUndoQuietS (so a mouse-wheel spin is one step).
+  static constexpr double kUndoQuietS = 0.4;
+  vr::ParamHistory mHistory;
+  int mGestureDepth = 0;
+  bool mEditPending = false;
+  bool mApplyingSnapshot = false;
+  double mLastEditTime = 0.;
+  void UpdateHistory();
+  void Undo();
+  void Redo();
+  void StepPreset(int delta);
+
   bool mEqShowWet = false;
   bool mEqAnalyzer = true;
   int mEqSelected[2] { 0, 0 };
@@ -101,6 +121,18 @@ private:
   std::atomic<int> mEqSolo[2] { -1, -1 };
   vr::dsp::SpectrumTap mEqSpectrum[2];
   std::atomic<bool> mAudioRunning { false };
+
+  // A/B: the active slot, and the stored values of each slot (normalized). The
+  // active slot's values are the live parameters; its stored copy is refreshed
+  // when switching. Read by SerializeState on any thread, hence the mutex.
+  mutable std::mutex mSlotMutex;
+  int mActiveSlot = 0;
+  std::vector<double> mSlots[2];
+  vr::ParamHistory::Snapshot TakeSnapshot() const;
+  /** Applies a snapshot through the UI path (host informed, controls updated). */
+  void ApplySnapshot(const vr::ParamHistory::Snapshot& s);
+  void SelectSlot(int slot);
+  void CopySlot(); // active slot -> the other one
 
   // Share of the real-time budget used by ProcessBlock (smoothed), for the Engine page.
   std::atomic<float> mCpuLoad { 0.f };
