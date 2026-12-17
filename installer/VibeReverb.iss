@@ -12,7 +12,7 @@
 ; folders that Windows hosts scan; they need administrator rights.
 
 #define AppName      "VibeReverb"
-#define AppVersion   "1.0.0"
+#define AppVersion   "1.0.1"
 #define AppPublisher "VibeOrgan"
 #define AppURL       "https://github.com/pemaceelectro-cmd/VibeReverb"
 #define OutDir       "..\build\vs2026\out"
