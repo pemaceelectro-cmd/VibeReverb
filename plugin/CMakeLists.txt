@@ -10,7 +10,7 @@ iplug_add_plugin(VibeReverb
     config.h
     resources/resource.h
     ${VR_SRC_DIR}/state/Parameters.cpp
-    ${VR_SRC_DIR}/state/Parameters.h
+    ${VR_SRC_DIR}/state/Parameters.h ${VR_SRC_DIR}/state/FactoryPresets.h
     ${VR_SRC_DIR}/dsp/Smoother.h
     ${VR_SRC_DIR}/dsp/DelayLine.h ${VR_SRC_DIR}/dsp/Biquad.h ${VR_SRC_DIR}/dsp/Allpass.h
     ${VR_SRC_DIR}/dsp/DecayBands.h

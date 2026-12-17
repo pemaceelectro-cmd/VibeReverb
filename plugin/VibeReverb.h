@@ -63,6 +63,8 @@ private:
   void ApplyBandLayout(int presetIdx);
   void ApplyRt60Preset(int presetIdx);
   void ApplyMaterial(int surface, int materialIdx);
+  void ApplyFactoryPreset(int index);
+  std::string CurrentPresetName() const;
   std::string MaterialName(int surface) const;
   std::string RoomSummary() const;
   vr::dsp::BandArray PhysicalRt60() const;

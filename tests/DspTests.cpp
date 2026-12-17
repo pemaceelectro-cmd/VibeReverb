@@ -15,6 +15,7 @@
 #include "acoustics/Room.h"
 #include "dsp/EarlyReflections.h"
 #include "dsp/ReflectionEq.h"
+#include "state/FactoryPresets.h"
 
 #include <algorithm>
 #include <chrono>
@@ -527,6 +528,29 @@ TEST_CASE("Late reverb level matches the diffuse field of the room (within 3 dB)
     const double errDb = 10. * std::log10(measured / expected);
     std::printf("     room %d (V = %.0f m3): late level %+.1f dB from the diffuse field\n", trial, g.Volume(), errDb);
     CHECK_MSG(std::abs(errDb) < 3., "room %d (V = %.0f m3): late level %.1f dB from the diffuse field", trial, g.Volume(), errDb);
+  }
+}
+
+
+TEST_CASE("Factory spaces have plausible decay times")
+{
+  using namespace vr::acoustics;
+  // Expected mid-frequency RT60 ranges (s), from small room to cathedral.
+  static const double lo[] = { 0.25, 0.3, 0.6, 1.2, 1.5, 2.0, 4.0 };
+  static const double hi[] = { 0.8, 1.0, 1.6, 2.4, 3.0, 5.0, 9.0 };
+  for (int i = 0; i < static_cast<int>(vr::FactorySpaces().size()); i++)
+  {
+    const auto& sp = vr::FactorySpaces()[i];
+    RoomSettings r;
+    r.width = sp.w; r.length = sp.l; r.height = sp.h;
+    const BandArray freqs = DefaultBandFreqs();
+    for (int surf = 0; surf < 3; surf++)
+      r.absorption[surf] = MaterialAtBands(MaterialLibrary()[sp.material[surf]], freqs);
+    const BandArray rt = PhysicalRt60(r, freqs);
+    const double mid = std::sqrt(rt[6] * rt[7]);
+    std::printf("     %-13s RT60 %.2f s at 1-1.6 kHz (%.2f s at 125 Hz, %.2f s at 6.3 kHz)\n", sp.name, mid, rt[1], rt[10]);
+    CHECK_MSG(mid >= lo[i] && mid <= hi[i], "%s: %.2f s", sp.name, mid);
+    CHECK_MSG(rt[1] <= 2.5 * mid, "%s: bass decay %.2f s too long", sp.name, rt[1]);
   }
 }
 

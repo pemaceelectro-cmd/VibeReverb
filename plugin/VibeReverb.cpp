@@ -12,6 +12,11 @@
 #include "ui/Controls.h"
 #include "ui/DecayGraph.h"
 #include "ui/PlanView.h"
+#endif
+
+#include "state/FactoryPresets.h"
+
+#if IPLUG_EDITOR
 #include "ui/Theme.h"
 #endif
 
@@ -247,6 +252,30 @@ void VibeReverb::ApplyRt60Preset(int presetIdx)
   SetParamFromUI(vr::kDecayMode, 1.); // a preset curve is a manual decay
 }
 
+void VibeReverb::ApplyFactoryPreset(int index)
+{
+  for (const auto& [param, value] : vr::FactoryPresetValues(index))
+    SetParamFromUI(param, value);
+}
+
+std::string VibeReverb::CurrentPresetName() const
+{
+  // The preset whose values all match the current parameters, or "Custom".
+  for (int i = 0; i < vr::kNumFactoryPresets; i++)
+  {
+    bool same = true;
+    for (const auto& [param, value] : vr::FactoryPresetValues(i))
+    {
+      const IParam* p = GetParam(param);
+      // Compare as the host stores them (normalized), with a tolerance for rounding.
+      if (std::abs(p->ToNormalized(value) - p->GetNormalized()) > 1e-4) { same = false; break; }
+    }
+    if (same)
+      return vr::FactoryPresetName(i);
+  }
+  return "Custom";
+}
+
 void VibeReverb::ApplyMaterial(int surface, int materialIdx)
 {
   // The material is evaluated at the current band frequencies.
@@ -336,8 +365,20 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   // --- Header: name, zoom and meters ---
   place(new ITextControl(IRECT(), PLUG_NAME, th::Title(), COLOR_TRANSPARENT),
         [header](const IRECT& b) { return header(b).GetFromLeft(96.f); });
-  place(new ITextControl(IRECT(), "by " PLUG_MFR, th::Value(EAlign::Near).WithFGColor(th::kTextSecondary), COLOR_TRANSPARENT),
-        [header](const IRECT& b) { return header(b).GetReducedFromLeft(96.f).GetFromLeft(88.f); });
+  // Preset list next to the name (the manufacturer is shown in the window and in the host).
+  {
+    std::vector<PresetMenu::Category> categories;
+    for (int space = 0; space < static_cast<int>(vr::FactorySpaces().size()); space++)
+    {
+      PresetMenu::Category cat { vr::FactorySpaces()[space].name, {} };
+      for (int tone = 0; tone < vr::kNumTones; tone++)
+        cat.items.push_back({ vr::kToneNames[tone], space * vr::kNumTones + tone });
+      categories.push_back(std::move(cat));
+    }
+    place(new PresetMenu(IRECT(), std::move(categories), [this](int i) { ApplyFactoryPreset(i); },
+                         [this]() { return CurrentPresetName(); }),
+          [header](const IRECT& b) { return header(b).GetReducedFromLeft(104.f).GetFromLeft(208.f).GetCentredInside(208.f, 28.f); });
+  }
 
   const IVStyle meterStyle = DEFAULT_STYLE
     .WithShowLabel(false)
@@ -351,16 +392,16 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
 
   // Right side, from right to left: OUT meter, its label, IN meter, its label, zoom.
   auto meterBox = [header](const IRECT& b, int slot) {
-    // slot 0 = OUT meter, 1 = IN meter; each slot is 40 px label + 128 px meter.
-    return header(b).GetFromRight(168.f).GetHShifted(-176.f * slot).GetCentredInside(168.f, 20.f);
+    // slot 0 = OUT meter, 1 = IN meter; each slot is 32 px label + 96 px meter.
+    return header(b).GetFromRight(132.f).GetHShifted(-140.f * slot).GetCentredInside(132.f, 20.f);
   };
   place(new ITextControl(IRECT(), "OUT", th::Value(EAlign::Far).WithFGColor(th::kTextSecondary), COLOR_TRANSPARENT),
-        [meterBox](const IRECT& b) { return meterBox(b, 0).GetFromLeft(32.f); });
+        [meterBox](const IRECT& b) { return meterBox(b, 0).GetFromLeft(28.f); });
   place(new IVPeakAvgMeterControl<2>(IRECT(), "", meterStyle, EDirection::Horizontal),
         [meterBox](const IRECT& b) { return meterBox(b, 0).GetReducedFromLeft(40.f); }, kCtrlTagOutputMeter)
     ->SetTooltip("Output level (peak and RMS)");
   place(new ITextControl(IRECT(), "IN", th::Value(EAlign::Far).WithFGColor(th::kTextSecondary), COLOR_TRANSPARENT),
-        [meterBox](const IRECT& b) { return meterBox(b, 1).GetFromLeft(32.f); });
+        [meterBox](const IRECT& b) { return meterBox(b, 1).GetFromLeft(28.f); });
   place(new IVPeakAvgMeterControl<2>(IRECT(), "", meterStyle, EDirection::Horizontal),
         [meterBox](const IRECT& b) { return meterBox(b, 1).GetReducedFromLeft(40.f); }, kCtrlTagInputMeter)
     ->SetTooltip("Input level (peak and RMS)");
@@ -371,12 +412,12 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
                        if (IGraphics* pUI = GetUI())
                          pUI->Resize(pUI->Width(), pUI->Height(), zoom);
                      }),
-        [header](const IRECT& b) { return header(b).GetFromRight(168.f).GetHShifted(-2.f * 176.f).GetCentredInside(104.f, 28.f); });
+        [header](const IRECT& b) { return header(b).GetFromRight(88.f).GetHShifted(-2.f * 140.f).GetCentredInside(84.f, 28.f); });
 
 #if defined(APP_API)
   place(new TextToggle(IRECT(), "Input muted", "Input on",
                        [this](bool on) { mAppInputEnabled = on; }, mAppInputEnabled.load()),
-        [header](const IRECT& b) { return header(b).GetFromRight(168.f).GetHShifted(-2.f * 176.f - 112.f).GetCentredInside(96.f, 28.f); })
+        [header](const IRECT& b) { return header(b).GetFromRight(100.f).GetHShifted(-2.f * 140.f - 92.f).GetCentredInside(96.f, 28.f); })
     ->SetTooltip("Standalone only: the input is muted at start to avoid microphone feedback");
 #endif
 

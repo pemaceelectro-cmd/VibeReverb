@@ -20,6 +20,7 @@ Milestone **M2 (room and early reflections)**: the plug-in builds as VST3, CLAP 
 * **Early reflections**: image sources up to order 2 (24 per source), filtered by the materials and the air, picked up by an ORTF pair.
 * **Late reverb**: a feedback delay network of 4 to 32 lines. Its delays, level and start time follow the room. Its decay is set on 12 movable bands, in *Physical* (from the room), *Manual* (drawn) or *Hybrid* (room × trim) mode.
 * Every value can be typed with the keyboard.
+* **Presets** menu in the header: 7 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral), each in a Neutral, Warm or Bright version. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
 * CPU use at 48 kHz (early and late, stereo): about 2.9 % of one core with 16 lines, and 4.2 % with 32 lines.
 
 Microphone arrays, the spatialized dry signal, EQs, surround and binaural come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

@@ -183,6 +183,35 @@ private:
   IPopupMenu mMenu;
 };
 
+/**
+ * Drop-down list of presets, grouped by category (one submenu per category).
+ * The box shows the name of the current preset, given by a function.
+ */
+class PresetMenu final : public IControl
+{
+public:
+  struct Category
+  {
+    std::string name;
+    std::vector<std::pair<std::string, int>> items; // display name, preset index
+  };
+
+  PresetMenu(const IRECT& bounds, std::vector<Category> categories, std::function<void(int)> onChoose,
+             std::function<std::string()> currentName);
+
+  void Draw(IGraphics& g) override;
+  bool IsDirty() override;
+  void OnMouseDown(float x, float y, const IMouseMod& mod) override;
+  void OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx) override;
+
+private:
+  std::vector<Category> mCategories;
+  std::function<void(int)> mOnChoose;
+  std::function<std::string()> mCurrentName;
+  std::string mShown;
+  IPopupMenu mMenu;
+};
+
 /** Text read from a function a few times per second (e.g. the CPU load). */
 class LiveText final : public IControl
 {

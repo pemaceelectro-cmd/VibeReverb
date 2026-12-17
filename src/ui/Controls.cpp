@@ -528,6 +528,69 @@ void ActionMenu::OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx)
 }
 
 // ---------------------------------------------------------------------------
+// PresetMenu
+// ---------------------------------------------------------------------------
+
+PresetMenu::PresetMenu(const IRECT& bounds, std::vector<Category> categories, std::function<void(int)> onChoose,
+                       std::function<std::string()> currentName)
+: IControl(bounds)
+, mCategories(std::move(categories))
+, mOnChoose(std::move(onChoose))
+, mCurrentName(std::move(currentName))
+{
+  SetTooltip("Factory presets: each space in a Neutral, Warm or Bright version. "
+             "Levels (input, dry, wet, output) and engine settings are kept.");
+}
+
+bool PresetMenu::IsDirty()
+{
+  // The name changes as soon as a parameter moves away from the preset.
+  if (mCurrentName && mCurrentName() != mShown)
+    return true;
+  return IControl::IsDirty();
+}
+
+void PresetMenu::Draw(IGraphics& g)
+{
+  mShown = mCurrentName ? mCurrentName() : std::string();
+  if (mMouseIsOver)
+    g.FillRoundRect(th::kHover, mRECT, 4.f);
+  g.DrawRoundRect(th::kLine, mRECT, 4.f);
+  g.DrawText(th::Label(EAlign::Near), "Preset", mRECT.GetReducedFromLeft(th::kGrid));
+  g.DrawText(th::Value(EAlign::Near), mShown.c_str(), mRECT.GetReducedFromLeft(60.f).GetReducedFromRight(16.f));
+  const float ax = mRECT.R - 12.f;
+  const float ay = mRECT.MH();
+  g.DrawLine(th::kTextSecondary, ax - 3.f, ay - 2.f, ax, ay + 2.f, nullptr, 1.5f);
+  g.DrawLine(th::kTextSecondary, ax, ay + 2.f, ax + 3.f, ay - 2.f, nullptr, 1.5f);
+}
+
+void PresetMenu::OnMouseDown(float x, float y, const IMouseMod& mod)
+{
+  mMenu.Clear();
+  for (const auto& cat : mCategories)
+  {
+    auto* sub = new IPopupMenu(cat.name.c_str());
+    for (const auto& [name, index] : cat.items)
+    {
+      auto* item = sub->AddItem(new IPopupMenu::Item(name.c_str(), IPopupMenu::Item::kNoFlags, index));
+      if (name == mShown || (cat.name + " (" + name + ")") == mShown)
+        item->SetChecked(true);
+    }
+    mMenu.AddItem(cat.name.c_str(), sub);
+  }
+  GetUI()->CreatePopupMenu(*this, mMenu, mRECT);
+}
+
+void PresetMenu::OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx)
+{
+  if (!pSelectedMenu)
+    return;
+  const IPopupMenu::Item* item = pSelectedMenu->GetChosenItem();
+  if (item && item->GetTag() >= 0 && mOnChoose)
+    mOnChoose(item->GetTag());
+}
+
+// ---------------------------------------------------------------------------
 // LiveText
 // ---------------------------------------------------------------------------
 
