@@ -1602,3 +1602,25 @@ TEST_CASE("Shapes: changing the shape is click-free")
   std::printf("     largest sample step %.4f\n", worst);
   CHECK(worst < 0.1);
 }
+
+
+TEST_CASE("Mix: one control for the dry/wet balance, constant power")
+{
+  double d = 0., w = 0.;
+  vr::MixGains(0., d, w);
+  CHECK(d == 1. && w == 0.);
+  vr::MixGains(100., d, w);
+  CHECK(d == 0. && w == 1.);
+  for (double m = 0.; m <= 100.; m += 5.)
+  {
+    vr::MixGains(m, d, w);
+    CHECK_MSG(std::abs(d * d + w * w - 1.) < 1e-12, "power %.3f at %.0f %%", d * d + w * w, m);
+  }
+  vr::MixGains(50., d, w);
+  CHECK_MSG(std::abs(20. * std::log10(d) + 3.01) < 0.01 && std::abs(d - w) < 1e-12, "both -3 dB at 50 %%");
+  // Old states: Dry 0 dB and Wet -12 dB keep their ratio (wet 12 dB below dry).
+  const double m = vr::MixFromDryWetDb(0., -12.);
+  vr::MixGains(m, d, w);
+  CHECK_MSG(std::abs(20. * std::log10(w / d) + 12.) < 1e-9, "ratio kept: Mix %.1f %%", m);
+  CHECK(vr::MixFromDryWetDb(-70., 0.) == 100. && vr::MixFromDryWetDb(0., -70.) == 0.);
+}

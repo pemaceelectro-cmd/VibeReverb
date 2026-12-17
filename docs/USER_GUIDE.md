@@ -41,7 +41,7 @@ These are the standard folders that every Windows host scans. Rescan your plug-i
 
 1. Put VibeReverb on an effect (aux) track, or as an insert.
 2. Open the **Presets** menu in the header and pick a space, for example *Hall (Neutral)*.
-3. As an **aux send**, set *Dry* to off on the Mix tab, so that only the reverb comes back. As an **insert**, keep *Dry* and use *Wet* for the amount.
+3. Set the amount with the **Mix** knob: turned right it lowers the dry signal and raises the reverb, turned left the opposite. As an **aux send**, turn it fully right (*Wet*), so that only the reverb comes back. As an **insert**, start around 20 to 30 %.
 4. On the Room tab, drag the listener closer to or further from the source: closer gives a drier, more present sound; further gives a more distant, more reverberant one.
 5. Open the Visualize tab to see the decay you get.
 
@@ -58,7 +58,7 @@ Every number in the plug-in can be typed: click it, type a value, press Enter. D
 | IN / OUT meters | Input and output level (peak and RMS). |
 | Zoom | Scales the whole interface (also: drag the lower-right corner of the window). |
 
-**The knob strip** at the bottom is always visible: *Input*, *Dry*, *Wet*, *Early*, *Late*, *Pre-delay*, *Decay* (scales every decay time), *Size* (scales the whole room), *Width* and *Output*.
+**The knob strip** at the bottom is always visible: *Input*, *Mix*, *Early*, *Late*, *Pre-delay*, *Decay* (scales every decay time), *Size* (scales the whole room), *Width* and *Output*.
 
 ## 4. Room tab
 
@@ -130,7 +130,7 @@ Two 12-band parametric equalizers: one on the **dry** path and one on the **wet*
 
 | Control | What it does |
 |---|---|
-| Dry, Wet | Levels of the dry signal and of the reverb. |
+| Mix | Balance between the dry signal and the reverb: 0 % (*Dry*) is the dry signal only, 100 % (*Wet*) the reverb only. The law keeps the power constant: at 50 % both are 3 dB down. |
 | Early, Late | Levels of the early reflections and of the late tail, inside the reverb. |
 | Pre-delay | Extra delay before the reverb. |
 | Spatialization | How much of the room's distance delay and level the dry signal gets (see section 7). |

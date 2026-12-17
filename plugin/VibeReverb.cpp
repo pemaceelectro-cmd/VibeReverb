@@ -204,7 +204,19 @@ int VibeReverb::UnserializeState(const IByteChunk& chunk, int startPos)
   // parameters missing from the chunk take their defaults. UnserializeParams
   // returns -1 when the chunk ends early, which is expected for such a state.
   DefaultParamValues();
+  const int paramsPos = pos;
   int end = UnserializeParams(chunk, pos);
+  // Before version 3 the slots of Mix and Unused1 held the Dry and Wet levels in dB:
+  // read them raw (the Mix parameter has clamped them) and convert.
+  auto rawParam = [&chunk, paramsPos](int index, double fallback) {
+    double v = fallback;
+    return chunk.Get(&v, paramsPos + index * static_cast<int>(sizeof(double))) < 0 ? fallback : v;
+  };
+  if (version < 3)
+  {
+    GetParam(vr::kMix)->Set(vr::MixFromDryWetDb(rawParam(vr::kMix, 0.), rawParam(vr::kUnused1, -12.)));
+    GetParam(vr::kUnused1)->Set(0.);
+  }
   if (end < 0)
     return chunk.Size();
 
@@ -228,7 +240,12 @@ int VibeReverb::UnserializeState(const IByteChunk& chunk, int startPos)
     }
     if (end < 0)
       return chunk.Size();
-        mActiveSlot = active;
+    if (version < 3 && static_cast<int>(other.size()) > vr::kUnused1)
+    {
+      other[vr::kMix] = vr::MixFromDryWetDb(other[vr::kMix], other[vr::kUnused1]);
+      other[vr::kUnused1] = 0.;
+    }
+    mActiveSlot = active;
     mSlots[1 - active] = std::move(other);
   }
   return end;
@@ -1466,7 +1483,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   // Mix page: levels and the dry signal options.
   {
     auto& page = mPages[kMixPage];
-    static const int mixKnobs[] = { vr::kDry, vr::kWet, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kSpatialization, vr::kWidth };
+    static const int mixKnobs[] = { vr::kMix, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kSpatialization, vr::kWidth };
     static constexpr int nMix = static_cast<int>(sizeof(mixKnobs) / sizeof(mixKnobs[0]));
     page.push_back(place(new ITextControl(IRECT(), "Levels", th::Title().WithAlign(EAlign::Near), COLOR_TRANSPARENT),
                          [content](const IRECT& b) { return content(b).GetFromTop(26.f); }));
@@ -1532,7 +1549,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
 
   // --- Always-visible knob strip ---
   static const int stripParams[] = {
-    vr::kInputGain, vr::kDry, vr::kWet, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kDecay, vr::kSize, vr::kWidth, vr::kOutputGain
+    vr::kInputGain, vr::kMix, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kDecay, vr::kSize, vr::kWidth, vr::kOutputGain
   };
   constexpr int nKnobs = static_cast<int>(sizeof(stripParams) / sizeof(stripParams[0]));
   for (int i = 0; i < nKnobs; i++)
@@ -1565,8 +1582,10 @@ void VibeReverb::OnReset()
 
   mInputGain.Reset(DBToAmp(GetParam(vr::kInputGain)->Value()));
   mOutputGain.Reset(DBToAmp(GetParam(vr::kOutputGain)->Value()));
-  mDryGain.Reset(LevelToGain(GetParam(vr::kDry)->Value()));
-  mWetGain.Reset(LevelToGain(GetParam(vr::kWet)->Value()));
+  double dry = 1., wet = 0.;
+  vr::MixGains(GetParam(vr::kMix)->Value(), dry, wet);
+  mDryGain.Reset(dry);
+  mWetGain.Reset(wet);
 
   for (int e = 0; e < 2; e++)
   {
@@ -1599,8 +1618,12 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 
   mInputGain.SetTarget(DBToAmp(GetParam(vr::kInputGain)->Value()));
   mOutputGain.SetTarget(DBToAmp(GetParam(vr::kOutputGain)->Value()));
-  mDryGain.SetTarget(LevelToGain(GetParam(vr::kDry)->Value()));
-  mWetGain.SetTarget(LevelToGain(GetParam(vr::kWet)->Value()));
+  {
+    double dryTarget = 1., wetTarget = 0.;
+    vr::MixGains(GetParam(vr::kMix)->Value(), dryTarget, wetTarget);
+    mDryGain.SetTarget(dryTarget);
+    mWetGain.SetTarget(wetTarget);
+  }
   vr::dsp::ReverbSettings settings = ReadSettings();
   settings.stereoSource = NInChansConnected() > 1;
   mEngine.SetSettings(settings);

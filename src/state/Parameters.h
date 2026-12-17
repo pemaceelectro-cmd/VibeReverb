@@ -6,6 +6,9 @@
 #pragma once
 
 #include "dsp/DecayBands.h"
+
+#include <algorithm>
+#include <cmath>
 #include "acoustics/Polygon.h"
 #include "dsp/ParametricEq.h"
 
@@ -21,8 +24,9 @@ enum EParams
   // --- Global (M0) ---
   kInputGain = 0,   // dB, applied before everything
   kOutputGain,      // dB, applied after the dry/wet sum
-  kDry,             // dB, level of the (spatialized) dry path
-  kWet,             // dB, level of the reverb
+  kMix,             // %, dry/wet balance: 0 = dry only, 100 = reverb only (constant power).
+                    //    Until state version 3 this slot was "Dry" (dB).
+  kUnused1,         // until state version 3: "Wet" (dB). Kept so that later indices do not move.
   kPreDelay,        // ms, extra delay before early reflections and the tail
   kDecay,           // global decay-time multiplier (x)
   kSize,            // global room-size multiplier (x)
@@ -121,7 +125,30 @@ inline constexpr int kAbsFirst[3] = { kAbsWallsFirst, kAbsCeilingFirst, kAbsFloo
 inline constexpr int kFdnOrderValues[] = { 4, 8, 12, 16, 24, 32 };
 
 /** Version of the state chunk written by SerializeState(). Increment when the layout changes. */
-constexpr int kStateVersion = 2; // 2: A/B slots after the parameters
+constexpr int kStateVersion = 3; // 2: A/B slots after the parameters; 3: Mix replaces Dry and Wet
+
+/** Default of the Mix parameter (%). */
+constexpr double kDefaultMixPct = 25.;
+
+/** Dry and wet gains of a Mix value in % (constant power: both -3 dB at 50 %). */
+inline void MixGains(double mixPct, double& dry, double& wet)
+{
+  const double a = std::clamp(mixPct, 0., 100.) / 100. * 1.5707963267948966;
+  dry = std::cos(a);
+  wet = std::sin(a);
+  if (mixPct >= 100.) dry = 0.; // exact silence at the ends
+  if (mixPct <= 0.) wet = 0.;
+}
+
+/** The Mix value (%) closest to former Dry and Wet levels in dB (-70 dB or less = off), for old states. */
+inline double MixFromDryWetDb(double dryDb, double wetDb)
+{
+  const double d = dryDb <= -69.95 ? 0. : std::pow(10., dryDb / 20.);
+  const double w = wetDb <= -69.95 ? 0. : std::pow(10., wetDb / 20.);
+  if (d <= 0. && w <= 0.)
+    return kDefaultMixPct;
+  return std::atan2(w, d) / 1.5707963267948966 * 100.;
+}
 
 /** Declares every parameter: name, range, default, unit and display shape. */
 void InitParameters(iplug::IPluginBase& plugin);
