@@ -35,8 +35,34 @@ enum EParams
   kBandFreqFirst,
   kRt60First = kBandFreqFirst + dsp::kNumDecayBands,
 
-  kNumParams = kRt60First + dsp::kNumDecayBands
+  // --- Room, positions, decay mode and early reflections (M2) ---
+  kDecayMode = kRt60First + dsp::kNumDecayBands, // enum: Physical, Manual, Hybrid
+  kRt60Formula,     // enum: Eyring, Sabine
+  kRoomWidth,       // m
+  kRoomLength,      // m
+  kRoomHeight,      // m
+  kTemperature,     // degrees C
+  kHumidity,        // % relative humidity
+  kSourceX,         // m, across the width
+  kSourceY,         // m, along the length (0 = front)
+  kSourceZ,         // m, height
+  kSourceWidth,     // m, distance between the left and right sources
+  kListenerX,       // m
+  kListenerY,       // m
+  kListenerZ,       // m
+  kListenerYaw,     // degrees, 0 = facing the front, positive = to the right
+  kEarlyLevel,      // dB, early reflections
+  kLateLevel,       // dB, late reverb
+  kTrimFirst,       // 12 hybrid-mode trims (x)
+  kAbsWallsFirst = kTrimFirst + dsp::kNumDecayBands,      // 12 absorption coefficients
+  kAbsCeilingFirst = kAbsWallsFirst + dsp::kNumDecayBands,
+  kAbsFloorFirst = kAbsCeilingFirst + dsp::kNumDecayBands,
+
+  kNumParams = kAbsFloorFirst + dsp::kNumDecayBands
 };
+
+/** First absorption parameter of each surface class (walls, ceiling, floor). */
+inline constexpr int kAbsFirst[3] = { kAbsWallsFirst, kAbsCeilingFirst, kAbsFloorFirst };
 
 /** FDN orders offered by kFdnOrder, in menu order. */
 inline constexpr int kFdnOrderValues[] = { 4, 8, 12, 16, 24, 32 };

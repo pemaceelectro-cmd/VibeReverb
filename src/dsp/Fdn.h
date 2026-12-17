@@ -41,8 +41,9 @@ public:
   /** Shortest and longest base delays at Size = 1 (ms). */
   static constexpr double kMinDelayMs = 11.;
   static constexpr double kMaxDelayMs = 41.;
-  /** Size multiplier limits, used to size the buffers. */
-  static constexpr double kMaxSize = 4.;
+  /** Size multiplier limits (the maximum sizes the buffers). */
+  static constexpr double kMinSize = 0.25;
+  static constexpr double kMaxSize = 6.;
   static constexpr double kMaxModDepthMs = 2.;
 
   /** Allocates every buffer for this sample rate. Not real-time safe. */
@@ -65,6 +66,9 @@ public:
   /** Average target delay length in samples (used by the filter design). */
   double MeanDelay() const;
   double TargetDelay(int line) const { return mTarget[line]; }
+  /** Average and shortest line lengths at Size = 1, in samples. */
+  double BaseMeanDelay() const;
+  double ShortestBaseDelay() const;
 
   /** Computes the attenuation filters of every line for its target delay. */
   void ApplyDesign(const AttenuationDesign& design);

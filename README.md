@@ -13,15 +13,16 @@ It combines:
 
 ## Status
 
-Milestone **M1 (late reverb)**: the plug-in builds as VST3, CLAP and a standalone app, and produces a reverb tail from a feedback delay network.
+Milestone **M2 (room and early reflections)**: the plug-in builds as VST3, CLAP and a standalone app.
 
-* 4 to 32 delay lines (default 16), Householder or nested Householder matrix, click-free order changes.
-* The decay time (RT60) is set on 12 bands whose frequencies can be moved. A least-squares graphic EQ in each line reaches the target within 10 % in every band (2.3 % on average in the tests) at 44.1, 48 and 96 kHz.
-* Pre-delay, input diffusion, slow delay modulation, output all-pass filters and stereo width.
-* *Decay* tab: RT60 curve editor with band layout and RT60 presets. *Engine* tab: order, matrix, diffusion, modulation and CPU load.
-* CPU use at 48 kHz: about 1.6 % of one core for 16 lines and 2.9 % for 32 lines.
+* **Room** tab: a rectangular room on a plan view. You can drag the source, the listener and the walls, and type every value. The tab also sets the source and listener heights, the stereo source width, the listener direction, and the air temperature and humidity.
+* **Materials** tab: walls, ceiling and floor, each from a library of 16 materials or edited per band (12 absorption coefficients). The tab shows the room's RT60 per band (Eyring or Sabine, with ISO 9613-1 air absorption).
+* **Early reflections**: image sources up to order 2 (24 per source), filtered by the materials and the air, picked up by an ORTF pair.
+* **Late reverb**: a feedback delay network of 4 to 32 lines. Its delays, level and start time follow the room. Its decay is set on 12 movable bands, in *Physical* (from the room), *Manual* (drawn) or *Hybrid* (room × trim) mode.
+* Every value can be typed with the keyboard.
+* CPU use at 48 kHz (early and late, stereo): about 2.9 % of one core with 16 lines, and 4.2 % with 32 lines.
 
-The other tabs still show placeholders. Early reflections, rooms and microphones come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Microphone arrays, the spatialized dry signal, EQs, surround and binaural come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 
@@ -45,7 +46,7 @@ build/vs2026/tests/Release/VibeReverbTests.exe          # all tests
 build/vs2026/tests/Release/VibeReverbTests.exe --bench  # tests + CPU benchmark
 ```
 
-They check that the network is lossless without its filters, that it stays stable with random settings, the RT60 of every band at 44.1, 48 and 96 kHz, the attenuation filter design and click-free order changes. `ctest -C Release --test-dir build/vs2026` runs them too.
+They check that the network is lossless without its filters, that it stays stable with random settings, the RT60 of every band at 44.1, 48 and 96 kHz, the attenuation and reflection filter designs, click-free order changes, air absorption, the Sabine and Eyring formulas, the image sources, the arrival time of the first reflection and the level of the late reverb. `--envelope` prints the energy envelope around the early/late transition. `ctest -C Release --test-dir build/vs2026` runs them too.
 
 The standalone app starts with its **input muted**, so a microphone cannot feed back into the speakers. Click *Input muted* in the header to enable it.
 
@@ -55,6 +56,7 @@ The standalone app starts with its **input muted**, so a microphone cannot feed 
 |---|---|
 | `plugin/` | iPlug2 project: `config.h`, the plug-in class, Windows resources |
 | `src/state/` | Parameter table and state versioning |
+| `src/acoustics/` | Room geometry, materials, air absorption, image sources (no iPlug2 dependency) |
 | `src/dsp/` | Signal processing (no iPlug2 dependency) |
 | `src/ui/` | Theme and custom IGraphics controls |
 | `tests/` | DSP unit tests and CPU benchmark |

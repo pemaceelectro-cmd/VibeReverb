@@ -1,6 +1,9 @@
 // VibeReverb - parameter table (see Parameters.h).
 #include "state/Parameters.h"
 
+#include "acoustics/Materials.h"
+#include "acoustics/Room.h"
+
 #include "IPlugPluginBase.h"
 #include "IPlugParameter.h"
 
@@ -33,6 +36,7 @@ void InitParameters(iplug::IPluginBase& plugin)
                                          IParam::ShapePowCurve(2.));
   plugin.GetParam(kDecay)->InitDouble("Decay", 1., 0.25, 4., 0.01, "x", 0, "",
                                       IParam::ShapeExp());
+  // Size scales the room and the positions together (volume x Size^3).
   plugin.GetParam(kSize)->InitDouble("Size", 1., 0.25, 4., 0.01, "x", 0, "",
                                      IParam::ShapeExp());
 
@@ -58,6 +62,48 @@ void InitParameters(iplug::IPluginBase& plugin)
     std::snprintf(name, sizeof(name), "Band %d RT60", k + 1);
     plugin.GetParam(kRt60First + k)->InitDouble(name, rt60[k], dsp::kMinRt60, dsp::kMaxRt60, 0.01, "s", 0, "Decay bands",
                                                 IParam::ShapeExp(), IParam::kUnitSeconds);
+  }
+
+  // Room (defaults from acoustics::RoomSettings: a 20 x 30 x 12 m hall)
+  const acoustics::RoomSettings room;
+  plugin.GetParam(kDecayMode)->InitEnum("Decay mode", 0, { "Physical", "Manual", "Hybrid" }, 0, "Room");
+  plugin.GetParam(kRt60Formula)->InitEnum("RT60 formula", 0, { "Eyring", "Sabine" }, 0, "Room");
+  plugin.GetParam(kRoomWidth)->InitDouble("Room width", room.width, acoustics::kMinRoomDim, acoustics::kMaxRoomWidth, 0.01, "m", 0, "Room",
+                                          IParam::ShapeExp(), IParam::kUnitMeters);
+  plugin.GetParam(kRoomLength)->InitDouble("Room length", room.length, acoustics::kMinRoomDim, acoustics::kMaxRoomLength, 0.01, "m", 0, "Room",
+                                           IParam::ShapeExp(), IParam::kUnitMeters);
+  plugin.GetParam(kRoomHeight)->InitDouble("Room height", room.height, acoustics::kMinRoomHeight, acoustics::kMaxRoomHeight, 0.01, "m", 0, "Room",
+                                           IParam::ShapeExp(), IParam::kUnitMeters);
+  plugin.GetParam(kTemperature)->InitDouble("Temperature", room.temperatureC, -10., 40., 0.1, "C", 0, "Room");
+  plugin.GetParam(kHumidity)->InitDouble("Humidity", room.humidityPct, 10., 100., 1., "%", 0, "Room");
+
+  // Positions, in metres from the front-left corner of the room at Size = 1.
+  plugin.GetParam(kSourceX)->InitDouble("Source X", room.source.x, 0., acoustics::kMaxRoomWidth, 0.01, "m", 0, "Positions");
+  plugin.GetParam(kSourceY)->InitDouble("Source Y", room.source.y, 0., acoustics::kMaxRoomLength, 0.01, "m", 0, "Positions");
+  plugin.GetParam(kSourceZ)->InitDouble("Source height", room.source.z, 0., acoustics::kMaxRoomHeight, 0.01, "m", 0, "Positions");
+  plugin.GetParam(kSourceWidth)->InitDouble("Source width", room.sourceWidth, 0., 20., 0.01, "m", 0, "Positions");
+  plugin.GetParam(kListenerX)->InitDouble("Listener X", room.listener.x, 0., acoustics::kMaxRoomWidth, 0.01, "m", 0, "Positions");
+  plugin.GetParam(kListenerY)->InitDouble("Listener Y", room.listener.y, 0., acoustics::kMaxRoomLength, 0.01, "m", 0, "Positions");
+  plugin.GetParam(kListenerZ)->InitDouble("Listener height", room.listener.z, 0., acoustics::kMaxRoomHeight, 0.01, "m", 0, "Positions");
+  plugin.GetParam(kListenerYaw)->InitDouble("Listener angle", 0., -180., 180., 1., "deg", 0, "Positions", IParam::ShapeLinear(),
+                                            IParam::kUnitDegrees);
+
+  plugin.GetParam(kEarlyLevel)->InitGain("Early", 0., -70., 6., 0.1);
+  plugin.GetParam(kLateLevel)->InitGain("Late", 0., -70., 6., 0.1);
+  plugin.GetParam(kEarlyLevel)->SetDisplayFunc(dbOrOff);
+  plugin.GetParam(kLateLevel)->SetDisplayFunc(dbOrOff);
+
+  static const char* kSurfaceNames[3] = { "Walls", "Ceiling", "Floor" };
+  for (int k = 0; k < dsp::kNumDecayBands; k++)
+  {
+    char name[40];
+    std::snprintf(name, sizeof(name), "Band %d trim", k + 1);
+    plugin.GetParam(kTrimFirst + k)->InitDouble(name, 1., 0.25, 4., 0.01, "x", 0, "Decay bands", IParam::ShapeExp());
+    for (int surf = 0; surf < 3; surf++)
+    {
+      std::snprintf(name, sizeof(name), "%s absorption %d", kSurfaceNames[surf], k + 1);
+      plugin.GetParam(kAbsFirst[surf] + k)->InitDouble(name, room.absorption[surf][k], 0., 1., 0.01, "", 0, "Materials");
+    }
   }
 }
 

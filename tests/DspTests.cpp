@@ -10,6 +10,11 @@
 #include "dsp/Fdn.h"
 #include "dsp/ReverbEngine.h"
 #include "dsp/Smoother.h"
+#include "acoustics/AirAbsorption.h"
+#include "acoustics/ImageSources.h"
+#include "acoustics/Room.h"
+#include "dsp/EarlyReflections.h"
+#include "dsp/ReflectionEq.h"
 
 #include <algorithm>
 #include <chrono>
@@ -220,9 +225,13 @@ TEST_CASE("RT60 per band is within 10 % of the target (44.1, 48, 96 kHz; N = 8 a
         ReverbEngine engine;
         ReverbSettings s;
         s.order = order;
+        s.decayMode = vr::acoustics::DecayMode::Manual;
         s.rt60 = preset.rt60;
+        // A room whose mean free path gives FDN delays of about 11 to 41 ms.
+        s.room.width = 16.; s.room.length = 20.; s.room.height = 7.;
         s.modDepthMs = 0.1;
         engine.SetSettings(s);
+        engine.SetPartsEnabled(false, true); // late reverb only
         engine.Prepare(fs);
 
         const double maxRt = *std::max_element(preset.rt60.begin(), preset.rt60.end());
@@ -267,7 +276,20 @@ TEST_CASE("Random settings: output stays finite and decays")
       s.rt60[k] = kMinRt60 * std::pow(kMaxRt60 / kMinRt60, u(rng));
       s.bandFreqs[k] = 30. * std::pow(600., u(rng)); // unsorted on purpose
     }
-    s.size = 0.25 * std::pow(16., u(rng));
+    s.decayMode = static_cast<vr::acoustics::DecayMode>(trial % 3);
+    s.room.scale = 0.25 * std::pow(16., u(rng));
+    s.room.width = 1. + 59. * u(rng);
+    s.room.length = 1. + 149. * u(rng);
+    s.room.height = 2. + 48. * u(rng);
+    s.room.source = { 60. * u(rng), 150. * u(rng), 50. * u(rng) };
+    s.room.listener = { 60. * u(rng), 150. * u(rng), 50. * u(rng) };
+    s.room.listenerYawDeg = 360. * u(rng) - 180.;
+    for (auto& surf : s.room.absorption)
+      for (double& a : surf)
+        a = u(rng);
+    s.stereoSource = (trial % 4) != 0;
+    s.spatialization = u(rng);
+    s.preDelayMs = 100. * u(rng);
     s.diffusion = u(rng);
     s.modDepthMs = 2. * u(rng);
     s.modRateHz = 0.05 + 2. * u(rng);
@@ -331,6 +353,183 @@ TEST_CASE("Changing the FDN order crossfades without a jump")
   CHECK_MSG(around <= 1.5f * before, "max step before %g, during the change %g", before, around);
 }
 
+
+// ---------------------------------------------------------------------------
+// M2: room acoustics and early reflections
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Air absorption (ISO 9613-1) is in the expected range")
+{
+  using namespace vr::acoustics;
+  // Reference: ISO 9613-1 table values at 20 degrees C, 50 % RH are about
+  // 1.1 dB/km at 250 Hz... 4.7 at 1 kHz, 9.9 at 2 kHz and 29.7 dB/km at 4 kHz.
+  const double a1k = 1000. * AirAttenuationDbPerMetre(1000., 20., 50.);
+  const double a2k = 1000. * AirAttenuationDbPerMetre(2000., 20., 50.);
+  const double a4k = 1000. * AirAttenuationDbPerMetre(4000., 20., 50.);
+  CHECK_MSG(a1k > 4.0 && a1k < 5.5, "1 kHz: %g dB/km", a1k);
+  CHECK_MSG(a2k > 8.5 && a2k < 11.5, "2 kHz: %g dB/km", a2k);
+  CHECK_MSG(a4k > 25. && a4k < 35., "4 kHz: %g dB/km", a4k);
+  CHECK(AirAttenuationDbPerMetre(8000., 20., 50.) > AirAttenuationDbPerMetre(4000., 20., 50.));
+  const double c = SpeedOfSound(20.);
+  CHECK_MSG(std::abs(c - 343.2) < 0.5, "c = %g", c);
+}
+
+TEST_CASE("Reverberation time: Sabine and Eyring")
+{
+  using namespace vr::acoustics;
+  RoomSettings r;
+  r.width = 10.; r.length = 10.; r.height = 10.;
+  r.humidityPct = 100.; r.temperatureC = 20.;
+  for (auto& surf : r.absorption)
+    surf.fill(0.1);
+  BandArray f;
+  f.fill(125.); // little air absorption
+  r.formula = Rt60Formula::Sabine;
+  const double sabine = PhysicalRt60(r, f)[0];
+  r.formula = Rt60Formula::Eyring;
+  const double eyring = PhysicalRt60(r, f)[0];
+  // Sabine: 0.161 * 1000 / (600 * 0.1) = 2.68 s; Eyring is shorter: 2.55 s.
+  CHECK_MSG(std::abs(sabine - 2.683) < 0.03, "Sabine %g s", sabine);
+  CHECK_MSG(std::abs(eyring - 0.161 * 1000. / (-600. * std::log(0.9))) < 0.03, "Eyring %g s", eyring);
+  CHECK(eyring < sabine);
+}
+
+TEST_CASE("Image sources: 24 images with the right orders and first-order positions")
+{
+  using namespace vr::acoustics;
+  const Vec3 src { 2., 3., 1.5 };
+  const auto images = ComputeImageSources(src, 10., 20., 5.);
+  int order1 = 0, order2 = 0;
+  int perClass[kNumReflectionClasses] = {};
+  for (const auto& img : images)
+  {
+    (img.order == 1 ? order1 : order2)++;
+    perClass[img.reflectionClass]++;
+  }
+  CHECK(order1 == 6 && order2 == 18);
+  CHECK_MSG(perClass[kClassW] == 4 && perClass[kClassC] == 1 && perClass[kClassF] == 1, "%d %d %d",
+            perClass[kClassW], perClass[kClassC], perClass[kClassF]);
+  CHECK_MSG(perClass[kClassWW] == 8 && perClass[kClassWC] == 4 && perClass[kClassWF] == 4 && perClass[kClassCF] == 2,
+            "%d %d %d %d", perClass[kClassWW], perClass[kClassWC], perClass[kClassWF], perClass[kClassCF]);
+  // The floor image is below the floor, the ceiling image above the ceiling.
+  bool floorOk = false, ceilOk = false;
+  for (const auto& img : images)
+  {
+    if (img.reflectionClass == kClassF) floorOk = std::abs(img.position.z + 1.5) < 1e-9;
+    if (img.reflectionClass == kClassC) ceilOk = std::abs(img.position.z - 8.5) < 1e-9;
+  }
+  CHECK(floorOk && ceilOk);
+}
+
+TEST_CASE("Reflection filter matches material curves (1 dB, or 10 % beyond -10 dB)")
+{
+  using namespace vr::acoustics;
+  double worst = 0.;
+  for (double fs : { 44100., 48000., 96000. })
+  {
+    const BandArray freqs = AttenuationDesigner::SanitizeFreqs(DefaultBandFreqs(), fs);
+    for (const auto& matA : MaterialLibrary())
+    {
+      for (const auto& matB : { MaterialLibrary()[0], MaterialLibrary()[14] })
+      {
+        // A second-order reflection on two materials plus 40 m of air.
+        BandArray target {};
+        for (int k = 0; k < kNumDecayBands; k++)
+          target[k] = 10. * std::log10(1. - std::min(0.99, MaterialAbsorptionAt(matA, freqs[k])))
+                    + 10. * std::log10(1. - std::min(0.99, MaterialAbsorptionAt(matB, freqs[k])))
+                    - 40. * AirAttenuationDbPerMetre(freqs[k], 20., 50.);
+        const ReflectionEqDesign d = ReflectionEqDesigner::Design(freqs, target, fs);
+        for (int k = 0; k < kNumDecayBands; k++)
+        {
+          const double err = std::abs(ReflectionEqDesigner::ResponseDb(d, freqs[k], fs) - target[k]);
+          worst = std::max(worst, err);
+          // 1 dB, or 10 % of the attenuation for very absorbent pairs (beyond -10 dB).
+          CHECK_MSG(err < std::max(1.0, 0.1 * std::abs(target[k])), "fs %g, %s + %s, band %d: target %.2f dB, error %.2f dB", fs, matA.name, matB.name, k, target[k], err);
+        }
+      }
+    }
+  }
+  std::printf("     worst error %.2f dB\n", worst);
+}
+
+TEST_CASE("Early reflections: first reflection arrives at the right time and level")
+{
+  using namespace vr::acoustics;
+  const double fs = 48000.;
+  ReverbSettings s;
+  s.room.width = 10.; s.room.length = 20.; s.room.height = 50.; // high ceiling: the floor is first
+  s.room.source = { 5., 5., 1.5 };
+  s.room.listener = { 5., 15., 1.5 };
+  s.room.sourceWidth = 0.;
+  for (auto& surf : s.room.absorption) surf.fill(0.);
+  s.room.humidityPct = 100.;
+  s.stereoSource = false;
+  s.spatialization = 1.; // absolute delays and 1/r gains
+  s.width = 1.;
+  ReverbEngine engine;
+  engine.SetSettings(s);
+  engine.SetPartsEnabled(true, false);
+  engine.Prepare(fs);
+  std::vector<float> irL, irR;
+  RenderImpulseResponse(engine, static_cast<int>(0.2 * fs), irL, irR);
+
+  // Floor reflection: source mirrored to z = -1.5 -> path sqrt(10^2 + 3^2) = 10.44 m.
+  const double c = SpeedOfSound(s.room.temperatureC);
+  const double expectedT = std::sqrt(100. + 9.) / c;
+  int first = 0;
+  float peak = 0.f;
+  for (int i = 0; i < static_cast<int>(irL.size()); i++)
+    if (std::abs(irL[i]) > 1e-4f) { first = i; break; }
+  // The tap is fractional: its area (DC gain of the interpolator) is the level.
+  for (int i = first - 2; i < first + 8; i++)
+    peak += irL[i];
+  CHECK_MSG(std::abs(first / fs - expectedT) < 0.0005, "first arrival %.4f s, expected %.4f s", first / fs, expectedT);
+  // Level: 1/r times the cardioid gain (seen 55 degrees off axis, slightly below).
+  const double expectedGain = (1. / std::sqrt(109.)) * (0.5 + 0.5 * std::cos(55. * kPi / 180.) * (10. / std::sqrt(109.)));
+  CHECK_MSG(std::abs(20. * std::log10(peak / expectedGain)) < 1.5, "peak %g, expected about %g", peak, expectedGain);
+}
+
+TEST_CASE("Late reverb level matches the diffuse field of the room (within 3 dB)")
+{
+  using namespace vr::acoustics;
+  const double fs = 48000.;
+  for (int trial = 0; trial < 3; trial++)
+  {
+    ReverbSettings s;
+    s.decayMode = DecayMode::Manual;
+    s.rt60.fill(2.);
+    s.spatialization = 1.;
+    s.stereoSource = false;
+    s.room.width = 8. + 12. * trial;
+    s.room.length = 12. + 15. * trial;
+    s.room.height = 4. + 5. * trial;
+    s.room.source = { s.room.width / 2., 3., 1.5 };
+    s.room.listener = { s.room.width / 2., s.room.length * 0.6, 1.5 };
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.SetPartsEnabled(false, true);
+    engine.Prepare(fs);
+    const int len = static_cast<int>(1.0 * fs);
+    std::vector<float> irL, irR;
+    RenderImpulseResponse(engine, len, irL, irR);
+
+    const RoomGeometry g = MakeGeometry(s.room);
+    const double c = SpeedOfSound(s.room.temperatureC);
+    // Measured: mean power over 200 ms starting 50 ms after the mixing time.
+    const double t0 = engine.GetEarlyInfo().mixingTimeS + 0.05;
+    const int i0 = static_cast<int>(t0 * fs), i1 = i0 + static_cast<int>(0.2 * fs);
+    double measured = 0., expected = 0.;
+    for (int i = i0; i < i1; i++)
+    {
+      measured += irL[i] * irL[i];
+      expected += 4. * kPi * c / (g.Volume() * fs) / 3. * std::exp(-13.8155 * (i / fs) / 2.);
+    }
+    const double errDb = 10. * std::log10(measured / expected);
+    std::printf("     room %d (V = %.0f m3): late level %+.1f dB from the diffuse field\n", trial, g.Volume(), errDb);
+    CHECK_MSG(std::abs(errDb) < 3., "room %d (V = %.0f m3): late level %.1f dB from the diffuse field", trial, g.Volume(), errDb);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Benchmark (informational): CPU use of the engine in real time.
 // ---------------------------------------------------------------------------
@@ -362,6 +561,54 @@ static void RunBenchmark()
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Diagnostic (informational): energy envelope of early + late around the mixing time.
+// ---------------------------------------------------------------------------
+
+static void PrintEnvelope()
+{
+  const double fs = 48000.;
+  for (int room = 0; room < 2; room++)
+  {
+    ReverbSettings s;
+    if (room == 1)
+    {
+      s.room.width = 8.; s.room.length = 10.; s.room.height = 3.5;
+      s.room.source = { 4., 2.5, 1.5 };
+      s.room.listener = { 4., 7., 1.2 };
+    }
+    const int n = static_cast<int>(fs * 0.4);
+    std::vector<float> all[2], late[2];
+    for (int part = 0; part < 2; part++)
+    {
+      ReverbEngine e;
+      e.SetSettings(s);
+      e.SetPartsEnabled(true, true);
+      if (part == 1) e.SetPartsEnabled(false, true);
+      e.Prepare(fs);
+      std::vector<float> l, r;
+      RenderImpulseResponse(e, n, l, r);
+      (part == 0 ? all : late)[0] = l;
+      if (part == 0)
+        std::printf("\nRoom %d: mixing time %.1f ms, late input delay %.1f ms\n", room, e.GetEarlyInfo().mixingTimeS * 1000.,
+                    e.GetLateDelaySamples() / fs * 1000.);
+    }
+    const int w = static_cast<int>(0.01 * fs);
+    for (int i = 0; i + w < n; i += w)
+    {
+      double et = 0., el = 0.;
+      for (int k = i; k < i + w; k++)
+      {
+        et += all[0][k] * all[0][k];
+        el += late[0][k] * late[0][k];
+      }
+      std::printf("  %3d ms   early+late %6.1f dB   late only %6.1f dB\n", static_cast<int>(i / fs * 1000.),
+                  10. * std::log10(et / w + 1e-20), 10. * std::log10(el / w + 1e-20));
+    }
+  }
+}
+
 int main(int argc, char** argv)
 {
   int index = 0;
@@ -378,6 +625,8 @@ int main(int argc, char** argv)
 
   if (argc > 1 && std::strcmp(argv[1], "--bench") == 0)
     RunBenchmark();
+  if (argc > 1 && std::strcmp(argv[1], "--envelope") == 0)
+    PrintEnvelope();
 
   return vrtest::FailureCount() ? 1 : 0;
 }

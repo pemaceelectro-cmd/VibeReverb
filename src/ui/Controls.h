@@ -144,7 +144,8 @@ private:
 class EnumMenu final : public IControl
 {
 public:
-  EnumMenu(const IRECT& bounds, int paramIdx, const char* label = nullptr);
+  /** compact: one box showing "Label: choice" instead of a label above a box. */
+  EnumMenu(const IRECT& bounds, int paramIdx, const char* label = nullptr, bool compact = false);
 
   void Draw(IGraphics& g) override;
   void OnInit() override;
@@ -152,7 +153,10 @@ public:
   void OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx) override;
 
 private:
+  IRECT BoxRect() const;
+
   WDL_String mLabel;
+  bool mCompact;
   IPopupMenu mMenu;
 };
 
@@ -162,12 +166,18 @@ class ActionMenu final : public IControl
 public:
   ActionMenu(const IRECT& bounds, const char* label, std::vector<std::string> items, std::function<void(int)> onChoose);
 
+  /** Shows a text computed on the fly (e.g. the current material) instead of the fixed label. */
+  void SetLabelFunc(std::function<std::string()> func) { mLabelFunc = std::move(func); }
+
   void Draw(IGraphics& g) override;
+  bool IsDirty() override;
   void OnMouseDown(float x, float y, const IMouseMod& mod) override;
   void OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx) override;
 
 private:
   std::string mLabel;
+  std::function<std::string()> mLabelFunc;
+  std::string mShown;
   std::vector<std::string> mItems;
   std::function<void(int)> mOnChoose;
   IPopupMenu mMenu;

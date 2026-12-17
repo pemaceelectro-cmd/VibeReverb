@@ -65,6 +65,39 @@ public:
     return cm1 * ym1 + c0 * y0 + c1 * y1 + c2 * y2;
   }
 
+  /**
+   * Adds gain * x(t - delay) to out[0..n-1] for the last n samples written, for a
+   * fixed fractional delay (delay >= 1 relative to the newest sample, which is out[n-1]).
+   * The cubic coefficients are computed once for the whole block.
+   */
+  inline void AccumulateCubic(float delay, float gain, float* out, int n) const
+  {
+    const float pos = delay + 1.f; // Read(1) is the newest sample
+    const int di = static_cast<int>(pos);
+    const float f = pos - static_cast<float>(di);
+    const float fm1 = f - 1.f, fm2 = f - 2.f, fp1 = f + 1.f;
+    const float cm1 = gain * (-f * fm1 * fm2 * (1.f / 6.f));
+    const float c0 = gain * (fp1 * fm1 * fm2 * 0.5f);
+    const float c1 = gain * (-fp1 * f * fm2 * 0.5f);
+    const float c2 = gain * (fp1 * f * fm1 * (1.f / 6.f));
+    // Sample i of the block (newest = n - 1) at delay pos reads (pos + n - 1 - i).
+    // Fast path: the n + 3 samples needed are contiguous in the buffer.
+    const int oldest = (mWrite - (di + n + 1)) & mMask; // Read(di + n + 1), the oldest sample
+    if (oldest + n + 3 <= mMask + 1)
+    {
+      // Read(k) = buffer[(write - k)], so Read(base + 2) is the lowest address.
+      const float* p = mBuffer.data() + oldest;
+      for (int i = 0; i < n; i++)
+        out[i] += c2 * p[i] + c1 * p[i + 1] + c0 * p[i + 2] + cm1 * p[i + 3];
+      return;
+    }
+    for (int i = 0; i < n; i++)
+    {
+      const int base = di + (n - 1 - i);
+      out[i] += cm1 * Read(base - 1) + c0 * Read(base) + c1 * Read(base + 1) + c2 * Read(base + 2);
+    }
+  }
+
 private:
   std::vector<float> mBuffer;
   int mMask = 0;

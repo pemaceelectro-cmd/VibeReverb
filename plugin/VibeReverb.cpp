@@ -4,10 +4,14 @@
 #include "VibeReverb.h"
 #include "IPlug_include_in_plug_src.h"
 
+#include "acoustics/AirAbsorption.h"
+#include "acoustics/Materials.h"
+
 #if IPLUG_EDITOR
 #include "IControls.h"
 #include "ui/Controls.h"
 #include "ui/DecayGraph.h"
+#include "ui/PlanView.h"
 #include "ui/Theme.h"
 #endif
 
@@ -55,6 +59,52 @@ VibeReverb::VibeReverb(const InstanceInfo& info)
     BuildUI(pGraphics);
   };
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
+{
+  auto value = [this](int idx) { return GetParam(idx)->Value(); };
+  vr::dsp::ReverbSettings rs;
+  rs.order = vr::kFdnOrderValues[std::clamp(GetParam(vr::kFdnOrder)->Int(), 0, 5)];
+  rs.matrix = GetParam(vr::kFdnMatrix)->Int() ? vr::dsp::MatrixType::NestedHouseholder : vr::dsp::MatrixType::Householder;
+  rs.diffusion = value(vr::kDiffusion) / 100.;
+  rs.modRateHz = value(vr::kModRate);
+  rs.modDepthMs = value(vr::kModDepth);
+
+  rs.decayMode = static_cast<vr::acoustics::DecayMode>(std::clamp(GetParam(vr::kDecayMode)->Int(), 0, 2));
+  rs.decayScale = value(vr::kDecay);
+  for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+  {
+    rs.bandFreqs[k] = value(vr::kBandFreqFirst + k);
+    rs.rt60[k] = value(vr::kRt60First + k);
+    rs.trims[k] = value(vr::kTrimFirst + k);
+    for (int surf = 0; surf < 3; surf++)
+      rs.room.absorption[surf][k] = value(vr::kAbsFirst[surf] + k);
+  }
+
+  auto& r = rs.room;
+  r.width = value(vr::kRoomWidth);
+  r.length = value(vr::kRoomLength);
+  r.height = value(vr::kRoomHeight);
+  r.scale = value(vr::kSize);
+  r.source = { value(vr::kSourceX), value(vr::kSourceY), value(vr::kSourceZ) };
+  r.sourceWidth = value(vr::kSourceWidth);
+  r.listener = { value(vr::kListenerX), value(vr::kListenerY), value(vr::kListenerZ) };
+  r.listenerYawDeg = value(vr::kListenerYaw);
+  r.temperatureC = value(vr::kTemperature);
+  r.humidityPct = value(vr::kHumidity);
+  r.formula = GetParam(vr::kRt60Formula)->Int() ? vr::acoustics::Rt60Formula::Sabine : vr::acoustics::Rt60Formula::Eyring;
+
+  rs.preDelayMs = value(vr::kPreDelay);
+  rs.earlyGain = LevelToGain(value(vr::kEarlyLevel));
+  rs.lateGain = LevelToGain(value(vr::kLateLevel));
+  rs.spatialization = value(vr::kSpatialization) / 100.;
+  rs.width = value(vr::kWidth) / 100.;
+  return rs;
 }
 
 // ---------------------------------------------------------------------------
@@ -194,6 +244,59 @@ void VibeReverb::ApplyRt60Preset(int presetIdx)
   const vr::dsp::BandArray rt = vr::dsp::InterpolateRt60(vr::dsp::DefaultBandFreqs(), vr::dsp::Rt60Presets()[presetIdx].rt60, freqs);
   for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
     SetParamFromUI(vr::kRt60First + k, rt[k]);
+  SetParamFromUI(vr::kDecayMode, 1.); // a preset curve is a manual decay
+}
+
+void VibeReverb::ApplyMaterial(int surface, int materialIdx)
+{
+  // The material is evaluated at the current band frequencies.
+  const auto& m = vr::acoustics::MaterialLibrary()[materialIdx];
+  for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+    SetParamFromUI(vr::kAbsFirst[surface] + k, vr::acoustics::MaterialAbsorptionAt(m, GetParam(vr::kBandFreqFirst + k)->Value()));
+}
+
+std::string VibeReverb::MaterialName(int surface) const
+{
+  const vr::dsp::ReverbSettings s = ReadSettings();
+  const int idx = vr::acoustics::FindMaterial(s.room.absorption[surface], s.bandFreqs);
+  return idx >= 0 ? vr::acoustics::MaterialLibrary()[idx].name : "Custom";
+}
+
+std::string VibeReverb::FormatHz(double f)
+{
+  char buf[16];
+  if (f >= 1000.)
+    std::snprintf(buf, sizeof(buf), f >= 10000. ? "%.0fk" : "%.3gk", f / 1000.);
+  else
+    std::snprintf(buf, sizeof(buf), "%.0f", f);
+  return buf;
+}
+
+vr::dsp::BandArray VibeReverb::PhysicalRt60() const
+{
+  const vr::dsp::ReverbSettings s = ReadSettings();
+  return vr::acoustics::PhysicalRt60(s.room, s.bandFreqs);
+}
+
+vr::dsp::BandArray VibeReverb::EffectiveRt60() const
+{
+  const vr::dsp::ReverbSettings s = ReadSettings();
+  return vr::acoustics::EffectiveRt60(s.decayMode, s.room, s.bandFreqs, s.rt60, s.trims, s.decayScale);
+}
+
+std::string VibeReverb::RoomSummary() const
+{
+  // Actual (scaled) dimensions, volume and the mid-frequency decay time.
+  const vr::dsp::ReverbSettings s = ReadSettings();
+  const vr::acoustics::RoomGeometry g = vr::acoustics::MakeGeometry(s.room);
+  const vr::dsp::BandArray rt = vr::acoustics::EffectiveRt60(s.decayMode, s.room, s.bandFreqs, s.rt60, s.trims, s.decayScale);
+  double logRt = 0.;
+  for (int k = 4; k <= 8; k++)
+    logRt += std::log(rt[k]);
+  char buf[160];
+  std::snprintf(buf, sizeof(buf), "%.1f x %.1f x %.1f m   |   %.0f m3   |   RT60 %.2f s (mid)   |   mean free path %.1f m",
+                g.w, g.l, g.h, g.Volume(), std::exp(logRt / 5.), g.MeanFreePath());
+  return buf;
 }
 
 void VibeReverb::BuildUI(IGraphics* pGraphics)
@@ -285,16 +388,20 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   // --- Tab pages ---
   struct PageInfo { const char* name; const char* description; const char* milestone; };
   static const PageInfo pages[] = {
-    { "Room", "Plan view, dimensions, room shape, source and listener positions.", "Arrives in M2 (shoebox) and M7 (polygons and churches)" },
+    { "Room", nullptr, nullptr },
+    { "Materials", nullptr, nullptr },
     { "Decay", nullptr, nullptr },
-    { "Microphones", "Output format, microphone array, spacing, angle and polar patterns.", "Arrives in M3 (stereo) and M6 (surround and binaural)" },
+    { "Microphones", "Output format, microphone array, spacing, angle and polar patterns. Until then the listener is an ORTF pair.", "Arrives in M3 (stereo) and M6 (surround and binaural)" },
     { "Equalizer", "Dry and wet parametric equalizers with band solo and analyzer.", "Arrives in M4" },
     { "Mix", "Dry, wet, early/late balance, spatialization and output levels.", "Arrives in M4" },
     { "Engine", nullptr, nullptr },
     { "Visualize", "3D waterfall and per-band energy decay curves.", "Arrives in M7" },
   };
-  constexpr int kDecayPage = 1;
-  constexpr int kEnginePage = 5;
+  constexpr int kRoomPage = 0;
+  constexpr int kMaterialsPage = 1;
+  constexpr int kDecayPage = 2;
+  constexpr int kEnginePage = 6;
+  static constexpr int kBands = vr::dsp::kNumDecayBands;
 
   std::vector<std::string> tabNames;
   mPages.assign(sizeof(pages) / sizeof(pages[0]), {});
@@ -305,42 +412,166 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
       mPages[i].push_back(place(new PagePlaceholder(IRECT(), pages[i].name, pages[i].description, pages[i].milestone), content));
   }
 
-  // Decay page: a toolbar with the band layout and RT60 preset menus, then the curve editor.
+  // Helper: a label and a value field on one row.
+  auto labelledField = [&](std::vector<IControl*>& page, const char* label, int param, std::function<IRECT(const IRECT&)> row) {
+    page.push_back(place(new ITextControl(IRECT(), label, th::Body(), COLOR_TRANSPARENT),
+                         [row](const IRECT& b) { return row(b).GetFromLeft(row(b).W() - 84.f); }));
+    page.push_back(place(new ValueField(IRECT(), param, true), [row](const IRECT& b) { return row(b).GetFromRight(80.f); }));
+  };
+  auto sectionTitle = [&](std::vector<IControl*>& page, const char* title, std::function<IRECT(const IRECT&)> row) {
+    page.push_back(place(new ITextControl(IRECT(), title, th::Title().WithAlign(EAlign::Near), COLOR_TRANSPARENT), row));
+  };
+
+  // Room page: plan view on the left, dimensions and positions on the right.
   {
-    auto toolbar = [content](const IRECT& b) { return content(b).GetFromTop(32.f); };
+    auto& page = mPages[kRoomPage];
+    static constexpr float kPanelW = 2.f * 164.f + 16.f;
+    static const int planParams[PlanView::kNumVals] = {
+      vr::kRoomWidth, vr::kRoomLength, vr::kSourceX, vr::kSourceY, vr::kSourceWidth, vr::kListenerX, vr::kListenerY, vr::kListenerYaw
+    };
+    page.push_back(place(new PlanView(IRECT(), planParams, [this]() { return RoomSummary(); }),
+                         [content](const IRECT& b) { return content(b).GetReducedFromRight(kPanelW + 16.f); }));
+
+    auto cell = [content](const IRECT& b, int column, int row) {
+      const IRECT panel = content(b).GetFromRight(kPanelW);
+      const IRECT col = panel.GetFromLeft(164.f).GetHShifted(column * (164.f + 16.f));
+      return col.GetFromTop(26.f).GetVShifted(row * 30.f);
+    };
+    auto at = [cell](int column, int row) { return [cell, column, row](const IRECT& b) { return cell(b, column, row); }; };
+
+    sectionTitle(page, "Room", at(0, 0));
+    labelledField(page, "Width", vr::kRoomWidth, at(0, 1));
+    labelledField(page, "Length", vr::kRoomLength, at(0, 2));
+    labelledField(page, "Height", vr::kRoomHeight, at(0, 3));
+    sectionTitle(page, "Air", at(0, 5));
+    labelledField(page, "Temperature", vr::kTemperature, at(0, 6));
+    labelledField(page, "Humidity", vr::kHumidity, at(0, 7));
+
+    sectionTitle(page, "Source", at(1, 0));
+    labelledField(page, "Across (X)", vr::kSourceX, at(1, 1));
+    labelledField(page, "Along (Y)", vr::kSourceY, at(1, 2));
+    labelledField(page, "Height", vr::kSourceZ, at(1, 3));
+    labelledField(page, "Stereo width", vr::kSourceWidth, at(1, 4));
+    sectionTitle(page, "Listener", at(1, 5));
+    labelledField(page, "Across (X)", vr::kListenerX, at(1, 6));
+    labelledField(page, "Along (Y)", vr::kListenerY, at(1, 7));
+    labelledField(page, "Height", vr::kListenerZ, at(1, 8));
+    labelledField(page, "Facing", vr::kListenerYaw, at(1, 9));
+    page.back()->SetTooltip("Listener direction in degrees: 0 faces the front of the room, positive values turn to the right");
+  }
+
+  // Materials page: per surface, a material menu and 12 absorption coefficients.
+  {
+    auto& page = mPages[kMaterialsPage];
+    static constexpr float kNameW = 72.f, kMenuW = 196.f;
+    auto row = [content](const IRECT& b, int r) { return content(b).GetFromTop(26.f).GetVShifted(30.f + r * 34.f); };
+    auto bandCell = [row](const IRECT& b, int r, int k) {
+      return row(b, r).GetReducedFromLeft(kNameW + kMenuW + 16.f).SubRectHorizontal(kBands, k).GetHPadded(-2.f);
+    };
+
+    page.push_back(place(new ITextControl(IRECT(), "Absorption coefficient per band (0 = reflects everything, 1 = absorbs everything)",
+                                          th::Label(EAlign::Near), COLOR_TRANSPARENT),
+                         [content](const IRECT& b) { return content(b).GetFromTop(20.f); }));
+    // Band frequencies above the columns.
+    for (int k = 0; k < kBands; k++)
+    {
+      page.push_back(place(new LiveText(IRECT(), [this, k]() { return FormatHz(GetParam(vr::kBandFreqFirst + k)->Value()); },
+                                        th::Label()),
+                           [bandCell, k](const IRECT& b) { return bandCell(b, 0, k).GetVShifted(-4.f); }));
+    }
+    static const char* kSurfaces[3] = { "Walls", "Ceiling", "Floor" };
+    std::vector<std::string> materialNames;
+    for (const auto& m : vr::acoustics::MaterialLibrary()) materialNames.emplace_back(m.name);
+    for (int surf = 0; surf < 3; surf++)
+    {
+      const int r = surf + 1;
+      page.push_back(place(new ITextControl(IRECT(), kSurfaces[surf], th::Body(), COLOR_TRANSPARENT),
+                           [row, r](const IRECT& b) { return row(b, r).GetFromLeft(kNameW); }));
+      auto* menu = new ActionMenu(IRECT(), "Material", materialNames, [this, surf](int i) { ApplyMaterial(surf, i); });
+      menu->SetLabelFunc([this, surf]() { return MaterialName(surf); });
+      menu->SetTooltip("Choose a material: it sets the 12 coefficients, which can then be edited");
+      page.push_back(place(menu, [row, r](const IRECT& b) { return row(b, r).GetReducedFromLeft(kNameW).GetFromLeft(kMenuW - 8.f); }));
+      for (int k = 0; k < kBands; k++)
+        page.push_back(place(new ValueField(IRECT(), vr::kAbsFirst[surf] + k), [bandCell, r, k](const IRECT& b) { return bandCell(b, r, k); }));
+    }
+
+    // Results: mean absorption and the decay time computed from the room.
+    page.push_back(place(new ITextControl(IRECT(), "Room RT60", th::Body(), COLOR_TRANSPARENT),
+                         [row](const IRECT& b) { return row(b, 4).GetVShifted(12.f).GetFromLeft(kNameW + kMenuW); }));
+    page.back()->SetTooltip("Decay time computed from the room (Eyring or Sabine, with air absorption)");
+    for (int k = 0; k < kBands; k++)
+    {
+      page.push_back(place(new LiveText(IRECT(),
+                                        [this, k]() {
+                                          char buf[16];
+                                          std::snprintf(buf, sizeof(buf), "%.2f s", PhysicalRt60()[k]);
+                                          return std::string(buf);
+                                        },
+                                        th::Value().WithFGColor(th::kAccent)),
+                           [bandCell, k](const IRECT& b) { return bandCell(b, 4, k).GetVShifted(12.f); }));
+    }
+    page.push_back(place(new EnumMenu(IRECT(), vr::kRt60Formula, "Formula", true),
+                         [row](const IRECT& b) { return row(b, 6).GetFromLeft(200.f).GetVPadded(2.f); }));
+    page.push_back(place(new ITextControl(IRECT(),
+                                          "Eyring suits rooms with absorbent surfaces; Sabine is the classic formula for live rooms.",
+                                          th::Label(EAlign::Near), COLOR_TRANSPARENT),
+                         [row](const IRECT& b) { return row(b, 6).GetReducedFromLeft(216.f); }));
+  }
+
+  // Decay page: toolbar, curve editor, then the table of band values.
+  {
+    auto toolbar = [content](const IRECT& b) { return content(b).GetFromTop(30.f); };
     std::vector<std::string> layouts, curves;
     for (const auto& p : vr::dsp::BandLayoutPresets()) layouts.emplace_back(p.name);
     for (const auto& p : vr::dsp::Rt60Presets()) curves.emplace_back(p.name);
 
     auto& page = mPages[kDecayPage];
+    page.push_back(place(new EnumMenu(IRECT(), vr::kDecayMode, "Mode", true),
+                         [toolbar](const IRECT& b) { return toolbar(b).GetFromLeft(170.f); }));
+    page.back()->SetTooltip("Physical: from the room and its materials. Manual: drawn by hand. Hybrid: the room's values times a trim per band");
     page.push_back(place(new ActionMenu(IRECT(), "Band layout", layouts, [this](int i) { ApplyBandLayout(i); }),
-                         [toolbar](const IRECT& b) { return toolbar(b).GetFromLeft(144.f); }));
-    page.back()->SetTooltip("Places the 12 bands; the current decay curve is kept");
+                         [toolbar](const IRECT& b) { return toolbar(b).GetFromLeft(322.f).GetFromRight(144.f); }));
+    page.back()->SetTooltip("Places the 12 bands; the current curve is kept");
     page.push_back(place(new ActionMenu(IRECT(), "RT60 preset", curves, [this](int i) { ApplyRt60Preset(i); }),
-                         [toolbar](const IRECT& b) { return toolbar(b).GetFromLeft(296.f).GetFromRight(144.f); }));
-    page.back()->SetTooltip("Loads a decay curve (decay time per band)");
-    page.push_back(place(new ITextControl(IRECT(), "Drag a point: decay time.  Ctrl+drag: frequency.  Shift: fine.  Double-click: reset.",
-                                          th::Value(EAlign::Far).WithFGColor(th::kTextSecondary), COLOR_TRANSPARENT),
-                         [toolbar](const IRECT& b) { return toolbar(b).GetReducedFromLeft(312.f); }));
-    // The curve editor, then a table with the exact values of each band (typed or dragged).
-    static constexpr float kTableH = 2.f * 26.f + 6.f;
-    page.push_back(place(new DecayGraph(IRECT(), vr::kBandFreqFirst, vr::kRt60First, vr::dsp::kNumDecayBands),
-                         [content](const IRECT& b) {
-                           return content(b).GetReducedFromTop(32.f + th::kGrid).GetReducedFromBottom(kTableH + th::kGrid);
-                         }));
+                         [toolbar](const IRECT& b) { return toolbar(b).GetFromLeft(474.f).GetFromRight(144.f); }));
+    page.back()->SetTooltip("Loads a decay curve and switches to Manual mode");
+    page.push_back(place(new ITextControl(IRECT(), "Drag: decay time (Manual).  Ctrl+drag: frequency.  Shift: fine.",
+                                          th::Label(EAlign::Far), COLOR_TRANSPARENT),
+                         [toolbar](const IRECT& b) { return toolbar(b).GetReducedFromLeft(484.f); }));
+
+    static constexpr float kTableH = 3.f * 30.f;
+    auto* graph = new DecayGraph(IRECT(), vr::kBandFreqFirst, vr::kRt60First, kBands);
+    graph->SetModeFuncs(
+      [this]() { return GetParam(vr::kDecayMode)->Int() == 1; },
+      [this](DecayGraph::Curve& c) {
+        const vr::dsp::BandArray rt = EffectiveRt60();
+        for (int k = 0; k < kBands; k++) c[k] = rt[k];
+      },
+      [this]() {
+        switch (GetParam(vr::kDecayMode)->Int())
+        {
+          case 1: return std::string("Decay time (RT60) per band, drawn by hand");
+          case 2: return std::string("Decay time (RT60) per band: room values times the trims");
+          default: return std::string("Decay time (RT60) per band, computed from the room");
+        }
+      });
+    page.push_back(place(graph, [content](const IRECT& b) {
+      return content(b).GetReducedFromTop(30.f + th::kGrid).GetReducedFromBottom(kTableH + th::kGrid);
+    }));
+
     auto tableRow = [content](const IRECT& b, int row) {
-      return content(b).GetFromBottom(kTableH).GetFromTop(26.f).GetVShifted(row * 32.f);
+      return content(b).GetFromBottom(kTableH).GetFromTop(26.f).GetVShifted(row * 30.f);
     };
-    static const char* rowNames[] = { "Freq (Hz)", "RT60 (s)" };
-    for (int row = 0; row < 2; row++)
+    static const char* rowNames[] = { "Freq (Hz)", "Manual (s)", "Trim (x)" };
+    static const int rowFirst[] = { vr::kBandFreqFirst, vr::kRt60First, vr::kTrimFirst };
+    for (int row = 0; row < 3; row++)
     {
       page.push_back(place(new ITextControl(IRECT(), rowNames[row], th::Label(EAlign::Near), COLOR_TRANSPARENT),
-                           [tableRow, row](const IRECT& b) { return tableRow(b, row).GetFromLeft(72.f); }));
-      for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+                           [tableRow, row](const IRECT& b) { return tableRow(b, row).GetFromLeft(80.f); }));
+      for (int k = 0; k < kBands; k++)
       {
-        const int param = (row == 0 ? vr::kBandFreqFirst : vr::kRt60First) + k;
-        page.push_back(place(new ValueField(IRECT(), param), [tableRow, row, k](const IRECT& b) {
-          return tableRow(b, row).GetReducedFromLeft(76.f).SubRectHorizontal(vr::dsp::kNumDecayBands, k).GetHPadded(-2.f);
+        page.push_back(place(new ValueField(IRECT(), rowFirst[row] + k), [tableRow, row, k](const IRECT& b) {
+          return tableRow(b, row).GetReducedFromLeft(84.f).SubRectHorizontal(kBands, k).GetHPadded(-2.f);
         }));
       }
     }
@@ -387,14 +618,14 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
 
   // --- Always-visible knob strip ---
   static const int stripParams[] = {
-    vr::kInputGain, vr::kDry, vr::kWet, vr::kPreDelay, vr::kDecay, vr::kSize, vr::kWidth, vr::kOutputGain
+    vr::kInputGain, vr::kDry, vr::kWet, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kDecay, vr::kSize, vr::kWidth, vr::kOutputGain
   };
   constexpr int nKnobs = static_cast<int>(sizeof(stripParams) / sizeof(stripParams[0]));
   for (int i = 0; i < nKnobs; i++)
   {
     place(new Knob(IRECT(), stripParams[i]), [strip, i, nKnobs](const IRECT& b) {
       const IRECT s = strip(b).GetVPadded(-th::kGrid);
-      const float cellW = std::min(96.f, s.W() / nKnobs);
+      const float cellW = std::min(88.f, s.W() / nKnobs);
       const IRECT row = s.GetCentredInside(cellW * nKnobs, s.H());
       return row.SubRectHorizontal(nKnobs, i).GetHPadded(-4.f);
     });
@@ -410,26 +641,6 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
 // ---------------------------------------------------------------------------
 
 #if IPLUG_DSP
-
-vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
-{
-  vr::dsp::ReverbSettings rs;
-  rs.order = vr::kFdnOrderValues[std::clamp(GetParam(vr::kFdnOrder)->Int(), 0, 5)];
-  rs.matrix = GetParam(vr::kFdnMatrix)->Int() ? vr::dsp::MatrixType::NestedHouseholder : vr::dsp::MatrixType::Householder;
-  for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
-  {
-    rs.bandFreqs[k] = GetParam(vr::kBandFreqFirst + k)->Value();
-    rs.rt60[k] = GetParam(vr::kRt60First + k)->Value();
-  }
-  rs.decayScale = GetParam(vr::kDecay)->Value();
-  rs.size = GetParam(vr::kSize)->Value();
-  rs.preDelayMs = GetParam(vr::kPreDelay)->Value();
-  rs.diffusion = GetParam(vr::kDiffusion)->Value() / 100.;
-  rs.modRateHz = GetParam(vr::kModRate)->Value();
-  rs.modDepthMs = GetParam(vr::kModDepth)->Value();
-  rs.width = GetParam(vr::kWidth)->Value() / 100.;
-  return rs;
-}
 
 void VibeReverb::OnReset()
 {
@@ -462,7 +673,9 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   mOutputGain.SetTarget(DBToAmp(GetParam(vr::kOutputGain)->Value()));
   mDryGain.SetTarget(LevelToGain(GetParam(vr::kDry)->Value()));
   mWetGain.SetTarget(LevelToGain(GetParam(vr::kWet)->Value()));
-  mEngine.SetSettings(ReadSettings());
+  vr::dsp::ReverbSettings settings = ReadSettings();
+  settings.stereoSource = NInChansConnected() > 1;
+  mEngine.SetSettings(settings);
 
 #if defined(APP_API)
   const double inputEnable = mAppInputEnabled.load() ? 1. : 0.;

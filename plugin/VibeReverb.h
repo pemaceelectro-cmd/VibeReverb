@@ -1,7 +1,7 @@
 // VibeReverb - plug-in class (iPlug2).
 //
-// Milestone M1: late reverb (feedback delay network with a 12-band decay),
-// smoothed gains, state save/load and the tabbed user interface.
+// Milestone M2: shoebox room with early reflections (image sources) and a late
+// reverb (feedback delay network) calibrated against the room; tabbed UI.
 #pragma once
 
 #include "IPlug_include_in_plug_hdr.h"
@@ -14,6 +14,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -61,6 +62,12 @@ private:
   void SetParamFromUI(int paramIdx, double value);
   void ApplyBandLayout(int presetIdx);
   void ApplyRt60Preset(int presetIdx);
+  void ApplyMaterial(int surface, int materialIdx);
+  std::string MaterialName(int surface) const;
+  std::string RoomSummary() const;
+  vr::dsp::BandArray PhysicalRt60() const;
+  vr::dsp::BandArray EffectiveRt60() const;
+  static std::string FormatHz(double f);
 
   // Each entry places one control from the current window bounds, so the
   // layout can be recomputed when the window is resized.
@@ -78,10 +85,10 @@ private:
   // Share of the real-time budget used by ProcessBlock (smoothed), for the Engine page.
   std::atomic<float> mCpuLoad { 0.f };
 
-#if IPLUG_DSP
-  /** Reads the parameters into the engine settings. */
+  /** Reads the parameters into the engine settings (used by the engine and the UI). */
   vr::dsp::ReverbSettings ReadSettings() const;
 
+#if IPLUG_DSP
   static constexpr int kChunk = 256; // processing chunk (float scratch buffers)
   vr::dsp::ReverbEngine mEngine;
   std::array<float, kChunk> mInL {}, mInR {}, mWetL {}, mWetR {};

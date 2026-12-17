@@ -89,7 +89,7 @@ void Fdn::SetOrder(int order)
 
 void Fdn::SetSize(double size)
 {
-  size = std::clamp(size, 0.25, kMaxSize);
+  size = std::clamp(size, kMinSize, kMaxSize);
   for (int i = 0; i < mOrder; i++)
     mTarget[i] = mBase[i] * size;
 }
@@ -98,6 +98,22 @@ void Fdn::SnapDelays()
 {
   for (int i = 0; i < mOrder; i++)
     mCurrent[i] = static_cast<float>(mTarget[i]);
+}
+
+double Fdn::BaseMeanDelay() const
+{
+  double sum = 0.;
+  for (int i = 0; i < mOrder; i++)
+    sum += mBase[i];
+  return sum / mOrder;
+}
+
+double Fdn::ShortestBaseDelay() const
+{
+  double m = mBase[0];
+  for (int i = 1; i < mOrder; i++)
+    m = std::min(m, mBase[i]);
+  return m;
 }
 
 double Fdn::MeanDelay() const

@@ -466,6 +466,18 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 
 Still open: whether the Standalone APP target ships in releases or only in development builds.
 
+### 15.1 Implementation notes (M1 and M2, 2026-12-17)
+
+These choices were made while building M1 and M2. They refine the plan above.
+
+* **Keyboard entry everywhere.** Every value can be typed: click the value under a knob, or click a value field (tables of the Decay, Materials and Room tabs). Fields can also be dragged and scrolled.
+* **Materials tab.** Materials have their own tab, between Room and Decay, because 3 × 12 absorption coefficients do not fit next to the RT60 editor at 800×600. The material library is a C++ table (`src/acoustics/Materials.h`) instead of `presets/materials.json`. Choosing a material fills the 12 coefficients, which stay editable; the menu then shows *Custom*.
+* **Size** scales the whole room and the positions (volume × Size³). The FDN delays follow the room's mean free path 4V/S, so *Size* also lengthens them.
+* **Late reverb level.** The late tail is calibrated against the room. An image-source model gives a diffuse energy of 4πc/V per second for a source of unit level at 1 m. The FDN's output is scaled to that value, with the pickup pattern's diffuse-field factor (1/3 for a cardioid) and the decay until the mixing time. The late input is delayed so that the FDN's first outputs arrive with the median order-2 reflection. The tests measure the late level within ±0.5 dB of the diffuse-field value.
+* **Reflection filters.** Each class uses 7 biquads (low shelf, 5 peaks, high shelf) instead of the 4 planned. The fit error is under 1 dB, or under 10 % of the attenuation for very absorbent pairs beyond −10 dB.
+* **Derived data on the audio thread.** The geometry, the image sources and the filter designs take a few microseconds. They are recomputed on the audio thread when the settings change, at most every 256 samples. The worker thread of §8.2 is kept for M7 (polygon visibility and the waterfall).
+* **Temporary pickup.** Until the arrays of M3, the listener is an ORTF pair: two cardioids 17 cm apart, at ±55°. The dry signal is not yet spatialized; that comes with M3 too.
+
 ---
 
 ## References

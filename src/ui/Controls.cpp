@@ -398,8 +398,9 @@ void TextToggle::OnMouseDown(float x, float y, const IMouseMod& mod)
 // EnumMenu
 // ---------------------------------------------------------------------------
 
-EnumMenu::EnumMenu(const IRECT& bounds, int paramIdx, const char* label)
+EnumMenu::EnumMenu(const IRECT& bounds, int paramIdx, const char* label, bool compact)
 : IControl(bounds, paramIdx)
+, mCompact(compact)
 {
   if (label)
     mLabel.Set(label);
@@ -415,12 +416,17 @@ void EnumMenu::OnInit()
   }
 }
 
+IRECT EnumMenu::BoxRect() const
+{
+  return mCompact ? mRECT : mRECT.GetReducedFromTop(2.f * th::kGrid + 4.f);
+}
+
 void EnumMenu::Draw(IGraphics& g)
 {
-  // Label on the first row, the current choice in an outlined box below.
-  const IRECT labelRect = mRECT.GetFromTop(2.f * th::kGrid);
-  const IRECT box = mRECT.GetReducedFromTop(2.f * th::kGrid + 4.f);
-  g.DrawText(th::Label(EAlign::Near), mLabel.Get(), labelRect);
+  // Label above an outlined box, or "Label: choice" in the box (compact).
+  const IRECT box = BoxRect();
+  if (!mCompact)
+    g.DrawText(th::Label(EAlign::Near), mLabel.Get(), mRECT.GetFromTop(2.f * th::kGrid));
 
   if (mMouseIsOver)
     g.FillRoundRect(th::kHover, box, 4.f);
@@ -429,7 +435,13 @@ void EnumMenu::Draw(IGraphics& g)
   WDL_String str;
   if (const IParam* pParam = GetParam())
     pParam->GetDisplay(str);
-  g.DrawText(th::Value(EAlign::Near), str.Get(), box.GetReducedFromLeft(th::kGrid));
+  if (mCompact)
+  {
+    WDL_String full;
+    full.SetFormatted(128, "%s: %s", mLabel.Get(), str.Get());
+    str = full;
+  }
+  g.DrawText(th::Value(EAlign::Near), str.Get(), box.GetReducedFromLeft(th::kGrid).GetReducedFromRight(16.f));
 
   const float ax = box.R - 12.f;
   const float ay = box.MH();
@@ -447,7 +459,7 @@ void EnumMenu::OnMouseDown(float x, float y, const IMouseMod& mod)
   for (int i = 0; i < n; i++)
     mMenu.AddItem(pParam->GetDisplayTextAtIdx(i));
   mMenu.CheckItemAlone(pParam->Int() - static_cast<int>(pParam->GetMin()));
-  GetUI()->CreatePopupMenu(*this, mMenu, mRECT.GetReducedFromTop(2.f * th::kGrid + 4.f));
+  GetUI()->CreatePopupMenu(*this, mMenu, BoxRect());
 }
 
 void EnumMenu::OnPopupMenuSelection(IPopupMenu* pSelectedMenu, int valIdx)
@@ -481,11 +493,21 @@ void ActionMenu::Draw(IGraphics& g)
   if (mMouseIsOver)
     g.FillRoundRect(th::kHover, mRECT, 4.f);
   g.DrawRoundRect(th::kLine, mRECT, 4.f);
-  g.DrawText(th::Value(), mLabel.c_str(), mRECT.GetReducedFromRight(14.f));
+  if (mLabelFunc)
+    mShown = mLabelFunc();
+  g.DrawText(th::Value(), mLabelFunc ? mShown.c_str() : mLabel.c_str(), mRECT.GetReducedFromRight(14.f));
   const float ax = mRECT.R - 12.f;
   const float ay = mRECT.MH();
   g.DrawLine(th::kTextSecondary, ax - 3.f, ay - 2.f, ax, ay + 2.f, nullptr, 1.5f);
   g.DrawLine(th::kTextSecondary, ax, ay + 2.f, ax + 3.f, ay - 2.f, nullptr, 1.5f);
+}
+
+bool ActionMenu::IsDirty()
+{
+  // A computed label changes with other parameters: redraw when it differs.
+  if (mLabelFunc && mLabelFunc() != mShown)
+    return true;
+  return IControl::IsDirty();
 }
 
 void ActionMenu::OnMouseDown(float x, float y, const IMouseMod& mod)

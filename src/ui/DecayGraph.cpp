@@ -44,7 +44,38 @@ DecayGraph::DecayGraph(const IRECT& bounds, int firstFreqParam, int firstRtParam
 }
 
 double DecayGraph::Freq(int band) const { return GetParam(band)->FromNormalized(GetValue(band)); }
-double DecayGraph::Rt(int band) const { return GetParam(mNumBands + band)->FromNormalized(GetValue(mNumBands + band)); }
+double DecayGraph::Rt(int band) const
+{
+  if (Manual())
+    return GetParam(mNumBands + band)->FromNormalized(GetValue(mNumBands + band));
+  return mShown[band];
+}
+
+void DecayGraph::SetModeFuncs(std::function<bool()> manual, std::function<void(Curve&)> effective, std::function<std::string()> title)
+{
+  mManual = std::move(manual);
+  mEffective = std::move(effective);
+  mTitle = std::move(title);
+}
+
+bool DecayGraph::IsDirty()
+{
+  // The computed curve follows the room parameters: redraw when it moves.
+  if (mEffective && !Manual())
+  {
+    Curve now {};
+    mEffective(now);
+    bool changed = false;
+    for (int k = 0; k < mNumBands; k++)
+      changed |= std::abs(now[k] - mShown[k]) > 1e-4 * mShown[k];
+    if (changed)
+    {
+      mShown = now;
+      return true;
+    }
+  }
+  return IControl::IsDirty();
+}
 
 float DecayGraph::XForFreq(double f) const
 {
@@ -100,7 +131,10 @@ void DecayGraph::Draw(IGraphics& g)
 
   // Title and readout
   const IRECT top = IRECT(mPlot.L, mRECT.T, mPlot.R, mPlot.T);
-  g.DrawText(th::Label(EAlign::Near), "Decay time (RT60) per band", top);
+  if (mEffective && !Manual())
+    mEffective(mShown);
+  const std::string title = mTitle ? mTitle() : std::string("Decay time (RT60) per band");
+  g.DrawText(th::Label(EAlign::Near), title.c_str(), top);
   const int shown = mDrag >= 0 ? mDrag : mHover;
   if (shown >= 0)
   {
@@ -150,6 +184,12 @@ void DecayGraph::Draw(IGraphics& g)
     const float x = XForFreq(Freq(k));
     const float y = YForRt(Rt(k));
     const bool active = (k == mHover || k == mDrag);
+    if (!Manual())
+    {
+      // Computed values: small solid dots (only the frequency can be dragged).
+      g.FillCircle(th::kAccent, x, y, active ? 4.f : 3.f);
+      continue;
+    }
     const float r = active ? kPointRadius + 2.f : kPointRadius;
     g.FillCircle(active ? th::kAccent : th::kPanel, x, y, r);
     g.DrawCircle(th::kAccent, x, y, r, nullptr, 1.5f);
@@ -181,7 +221,7 @@ void DecayGraph::OnMouseDown(float x, float y, const IMouseMod& mod)
   mDrag = HitTest(x, y);
   if (mDrag < 0)
     return;
-  mDragFreq = mod.C;
+  mDragFreq = mod.C || !Manual(); // computed decay: only the frequency can move
   mDragX = XForFreq(Freq(mDrag));
   mDragY = YForRt(Rt(mDrag));
   GetDelegate()->BeginInformHostOfParamChangeFromUI(GetParamIdx(mDragFreq ? mDrag : mNumBands + mDrag));
@@ -220,6 +260,8 @@ void DecayGraph::OnMouseDblClick(float x, float y, const IMouseMod& mod)
     return;
   for (int v : { band, mNumBands + band })
   {
+    if (v >= mNumBands && !Manual())
+      continue;
     GetDelegate()->BeginInformHostOfParamChangeFromUI(GetParamIdx(v));
     SetValue(GetParam(v)->GetDefault(true), v);
     SetDirty(true, v);
@@ -230,7 +272,7 @@ void DecayGraph::OnMouseDblClick(float x, float y, const IMouseMod& mod)
 void DecayGraph::OnMouseWheel(float x, float y, const IMouseMod& mod, float d)
 {
   const int band = HitTest(x, y);
-  if (band < 0)
+  if (band < 0 || !Manual())
     return;
   const double factor = std::pow(mod.S ? 1.01 : 1.05, d);
   GetDelegate()->BeginInformHostOfParamChangeFromUI(GetParamIdx(mNumBands + band));

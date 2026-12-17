@@ -7,9 +7,15 @@
 //   Shift + drag      -> fine adjustment
 //   mouse wheel       -> RT60 in small steps
 //   double-click      -> resets the band
+// In the Physical and Hybrid decay modes the curve shows the decay times
+// computed from the room; only the band frequencies can then be moved here.
 #pragma once
 
 #include "IControl.h"
+
+#include <array>
+#include <functional>
+#include <string>
 
 namespace vr::ui {
 
@@ -19,7 +25,18 @@ using namespace iplug::igraphics;
 class DecayGraph final : public IControl
 {
 public:
+  static constexpr int kMaxBands = 32;
+  using Curve = std::array<double, kMaxBands>;
+
   DecayGraph(const IRECT& bounds, int firstFreqParam, int firstRtParam, int numBands);
+
+  /**
+   * manual() tells whether the curve is drawn by hand (Manual mode).
+   * effective(curve) fills the decay times actually used (all modes); title() gives the heading.
+   */
+  void SetModeFuncs(std::function<bool()> manual, std::function<void(Curve&)> effective, std::function<std::string()> title);
+
+  bool IsDirty() override;
 
   void Draw(IGraphics& g) override;
   void OnResize() override;
@@ -41,6 +58,12 @@ private:
   int HitTest(float x, float y) const;
   void SetBand(int band, double freq, double rt, bool setFreq, bool setRt);
 
+  bool Manual() const { return !mManual || mManual(); }
+
+  std::function<bool()> mManual;
+  std::function<void(Curve&)> mEffective;
+  std::function<std::string()> mTitle;
+  Curve mShown {};        // decay times currently drawn
   int mNumBands;
   IRECT mPlot;      // plotting area inside the axis labels
   int mHover = -1;
