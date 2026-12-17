@@ -19,11 +19,13 @@ iplug_add_plugin(VibeReverb
     ${VR_SRC_DIR}/dsp/ReverbEngine.h ${VR_SRC_DIR}/dsp/ReverbEngine.cpp
     ${VR_SRC_DIR}/dsp/ReflectionEq.h ${VR_SRC_DIR}/dsp/ReflectionEq.cpp
     ${VR_SRC_DIR}/dsp/EarlyReflections.h ${VR_SRC_DIR}/dsp/EarlyReflections.cpp
+    ${VR_SRC_DIR}/dsp/ParametricEq.h ${VR_SRC_DIR}/dsp/ParametricEq.cpp ${VR_SRC_DIR}/dsp/Spectrum.h
     ${VR_SRC_DIR}/acoustics/Vec3.h ${VR_SRC_DIR}/acoustics/AirAbsorption.h ${VR_SRC_DIR}/acoustics/Materials.h
     ${VR_SRC_DIR}/acoustics/Room.h ${VR_SRC_DIR}/acoustics/ImageSources.h
     ${VR_SRC_DIR}/ui/DecayGraph.h ${VR_SRC_DIR}/ui/DecayGraph.cpp
     ${VR_SRC_DIR}/ui/PlanView.h ${VR_SRC_DIR}/ui/PlanView.cpp
     ${VR_SRC_DIR}/ui/ArrayView.h ${VR_SRC_DIR}/ui/ArrayView.cpp
+    ${VR_SRC_DIR}/ui/EqGraph.h ${VR_SRC_DIR}/ui/EqGraph.cpp
     ${VR_SRC_DIR}/spatial/MicArray.h
     ${VR_SRC_DIR}/ui/Theme.h
     ${VR_SRC_DIR}/ui/Controls.h

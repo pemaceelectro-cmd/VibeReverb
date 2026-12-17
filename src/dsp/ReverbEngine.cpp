@@ -318,16 +318,23 @@ void ReverbEngine::UpdateSmoothed(int n, bool snap)
   }
   s.fdnSize = SmoothLog(s.fdnSize, t.fdnSize, k);
   s.lateDelay = t.lateDelay;  // glides in samples in ProcessChunk
-  s.lateGain = t.lateGain;    // ramps per chunk
-  s.earlyGain = t.earlyGain;  // ramps per chunk
+  s.lateGain += (t.lateGain - s.lateGain) * k;    // then ramped linearly over each chunk
+  s.earlyGain += (t.earlyGain - s.earlyGain) * k;
   s.diffusion += (t.diffusion - s.diffusion) * k;
   s.width += (t.width - s.width) * k;
   s.modDepthMs += (t.modDepthMs - s.modDepthMs) * k;
   s.crossoverHz = SmoothLog(s.crossoverHz, t.crossoverHz, k);
-  // Matrices and mixes: ramped linearly over each chunk in ProcessChunk.
-  std::memcpy(s.lateLow, t.lateLow, sizeof(s.lateLow));
-  std::memcpy(s.lateHigh, t.lateHigh, sizeof(s.lateHigh));
-  std::memcpy(s.mix, t.mix, sizeof(s.mix));
+  // Matrices and mixes: smoothed here, then ramped linearly over each chunk in ProcessChunk.
+  for (int a = 0; a < kMaxCapsules; a++)
+  {
+    for (int j = 0; j < kMaxCapsules; j++)
+    {
+      s.lateLow[a][j] += (t.lateLow[a][j] - s.lateLow[a][j]) * k;
+      s.lateHigh[a][j] += (t.lateHigh[a][j] - s.lateHigh[a][j]) * k;
+    }
+    for (int o = 0; o < spatial::kNumOutputs; o++)
+      s.mix[o][a] += (t.mix[o][a] - s.mix[o][a]) * k;
+  }
 }
 
 void ReverbEngine::Process(const float* inL, const float* inR, float* wetL, float* wetR, float* dryL, float* dryR,
@@ -449,23 +456,36 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* wetL,
     fade[c] = mFade[c].data();
     std::fill(late[c], late[c] + n, 0.f);
   }
-  fdn.Process(mBufL.data(), mBufR.data(), late, kMaxCapsules, n);
   if (mFadeRemaining > 0)
   {
-    for (int c = 0; c < kMaxCapsules; c++)
-      std::fill(fade[c], fade[c] + n, 0.f);
-    static const float kSilence[kChunk] = {};
-    mFdn[1 - mActive].Process(kSilence, kSilence, fade, kMaxCapsules, n); // old tail, no new input
+    // Order change: the input moves from the old network to the new one (equal
+    // power), so that neither network starts or stops abruptly; the old network's
+    // tail is faded out over the same time.
+    float oldInL[kChunk], oldInR[kChunk];
+    float gOldOut[kChunk];
     for (int i = 0; i < n; i++)
     {
-      const float t = 1.f - static_cast<float>(std::max(0, mFadeRemaining - i)) / mFadeLength;
-      // Equal-power crossfade between the old and the new network.
+      const float t = 1.f - static_cast<float>(std::max(0, mFadeRemaining - i - 1)) / mFadeLength;
       const float gNew = std::sin(t * 1.5707963f);
       const float gOld = std::cos(t * 1.5707963f);
-      for (int c = 0; c < kMaxCapsules; c++)
-        late[c][i] = gNew * late[c][i] + gOld * fade[c][i];
+      oldInL[i] = gOld * mBufL[i];
+      oldInR[i] = gOld * mBufR[i];
+      mBufL[i] *= gNew;
+      mBufR[i] *= gNew;
+      gOldOut[i] = gOld;
     }
+    fdn.Process(mBufL.data(), mBufR.data(), late, kMaxCapsules, n);
+    for (int c = 0; c < kMaxCapsules; c++)
+      std::fill(fade[c], fade[c] + n, 0.f);
+    mFdn[1 - mActive].Process(oldInL, oldInR, fade, kMaxCapsules, n);
+    for (int i = 0; i < n; i++)
+      for (int c = 0; c < kMaxCapsules; c++)
+        late[c][i] += gOldOut[i] * fade[c][i];
     mFadeRemaining = std::max(0, mFadeRemaining - n);
+  }
+  else
+  {
+    fdn.Process(mBufL.data(), mBufR.data(), late, kMaxCapsules, n);
   }
 
   // --- Late gain and output all-pass on each decorrelated output ---

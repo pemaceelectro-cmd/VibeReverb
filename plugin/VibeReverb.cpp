@@ -13,6 +13,7 @@
 #include "ui/DecayGraph.h"
 #include "ui/PlanView.h"
 #include "ui/ArrayView.h"
+#include "ui/EqGraph.h"
 #endif
 
 #include "state/FactoryPresets.h"
@@ -161,8 +162,11 @@ int VibeReverb::UnserializeState(const IByteChunk& chunk, int startPos)
     return -1;
 
   // Later versions append parameters at the end, so older states still load:
-  // parameters missing from the chunk keep their defaults.
-  return UnserializeParams(chunk, pos);
+  // parameters missing from the chunk take their defaults. UnserializeParams
+  // returns -1 when the chunk ends early, which is expected for such a state.
+  DefaultParamValues();
+  const int end = UnserializeParams(chunk, pos);
+  return end < 0 ? chunk.Size() : end;
 }
 
 // ---------------------------------------------------------------------------
@@ -212,6 +216,22 @@ void VibeReverb::ResizeToWindow(int windowWidth, int windowHeight)
   }
 
   pGraphics->Resize(static_cast<int>(layoutW), static_cast<int>(layoutH), zoom, false);
+}
+
+void VibeReverb::RetargetEqEditor()
+{
+  const int e = mEqShowWet ? 1 : 0;
+  for (auto& [control, field] : mEqEditor)
+  {
+    const int idx = vr::EqParam(mEqShowWet, mEqSelected[e], field);
+    control->SetParamIdx(idx);
+    control->SetValueFromDelegate(GetParam(idx)->GetNormalized());
+    std::string tip = GetParam(idx)->GetName();
+    if (field == vr::kEqQ)
+      tip += ": bandwidth of a bell, notch or band-pass (higher is narrower), resonance of a 12 dB/oct filter";
+    control->SetTooltip(tip.c_str());
+    control->SetDirty(false);
+  }
 }
 
 void VibeReverb::SelectPage(int index)
@@ -464,8 +484,8 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     { "Materials", nullptr, nullptr },
     { "Decay", nullptr, nullptr },
     { "Microphones", nullptr, nullptr },
-    { "Equalizer", "Dry and wet parametric equalizers with band solo and analyzer.", "Arrives in M4" },
-    { "Mix", "Dry, wet, early/late balance, spatialization and output levels.", "Arrives in M4" },
+    { "Equalizer", nullptr, nullptr },
+    { "Mix", nullptr, nullptr },
     { "Engine", nullptr, nullptr },
     { "Visualize", "3D waterfall and per-band energy decay curves.", "Arrives in M7" },
   };
@@ -473,6 +493,8 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   constexpr int kMaterialsPage = 1;
   constexpr int kDecayPage = 2;
   constexpr int kMicsPage = 3;
+  constexpr int kEqPage = 4;
+  constexpr int kMixPage = 5;
   constexpr int kEnginePage = 6;
   static constexpr int kBands = vr::dsp::kNumDecayBands;
 
@@ -749,6 +771,149 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     }
   }
 
+  // Equalizer page: Dry/Wet choice, the graph, and the selected band's editor.
+  {
+    auto& page = mPages[kEqPage];
+    static constexpr float kTop = 30.f, kEditor = 64.f;
+    auto topRow = [content](const IRECT& b) { return content(b).GetFromTop(26.f); };
+
+    auto* dryWet = new TextToggle(IRECT(), "Dry EQ", "Wet EQ", [this](bool wet) {
+      mEqShowWet = wet;
+      mEqSolo[0] = mEqSolo[1] = -1; // a solo only applies to the equalizer on screen
+      RetargetEqEditor();
+    }, mEqShowWet);
+    dryWet->SetTooltip("Shows and edits the equalizer of the dry path or of the wet (reverb) path");
+    page.push_back(place(dryWet, [topRow](const IRECT& b) { return topRow(b).GetFromLeft(96.f); }));
+    auto* analyzer = new TextToggle(IRECT(), "Analyzer off", "Analyzer on", [this](bool on) { mEqAnalyzer = on; }, mEqAnalyzer);
+    analyzer->SetTooltip("Spectrum of the equalized signal (grey) behind the curves");
+    page.push_back(place(analyzer, [topRow](const IRECT& b) { return topRow(b).GetFromLeft(212.f).GetFromRight(108.f); }));
+    page.push_back(place(new ITextControl(IRECT(),
+                                          "Double-click to add a band, drag to move it, wheel for Q, right-click for the type, Alt+click to solo",
+                                          th::Label(EAlign::Far), COLOR_TRANSPARENT),
+                         [topRow](const IRECT& b) { return topRow(b).GetReducedFromLeft(224.f); }));
+
+    EqGraph::Link link;
+    link.firstParam = [this]() { return vr::EqParam(mEqShowWet, 0, vr::kEqOn); };
+    link.sampleRate = [this]() { return GetSampleRate(); };
+    link.analyzer = [this]() -> const vr::dsp::SpectrumTap* {
+      return mEqAnalyzer && mAudioRunning.load() ? &mEqSpectrum[mEqShowWet ? 1 : 0] : nullptr;
+    };
+    link.getSolo = [this]() { return mEqSolo[mEqShowWet ? 1 : 0].load(); };
+    link.setSolo = [this](int band) { mEqSolo[mEqShowWet ? 1 : 0] = band; };
+    link.getSelected = [this]() { return mEqSelected[mEqShowWet ? 1 : 0]; };
+    link.setSelected = [this](int band) {
+      mEqSelected[mEqShowWet ? 1 : 0] = band;
+      RetargetEqEditor();
+    };
+    page.push_back(place(new EqGraph(IRECT(), link), [content](const IRECT& b) {
+      return content(b).GetReducedFromTop(kTop + 4.f).GetReducedFromBottom(kEditor + 8.f);
+    }));
+
+    // Band editor: one row under the graph. The columns share the width by weight,
+    // so the row fits from the smallest window up.
+    static constexpr float kWeights[] = { 1.25f, 0.8f, 1.3f, 1.f, 0.85f, 0.7f, 1.1f, 0.75f }; // band, on, type, freq, gain, Q, slope, solo
+    static constexpr int kCols = static_cast<int>(sizeof(kWeights) / sizeof(kWeights[0]));
+    auto cell = [content](int col, int part) { // part 0: whole cell, 1: label, 2: box
+      return [content, col, part](const IRECT& b) {
+        const IRECT row = content(b).GetFromBottom(kEditor).GetFromTop(48.f);
+        float total = 0.f, start = 0.f;
+        for (int i = 0; i < kCols; i++)
+        {
+          total += kWeights[i];
+          if (i < col)
+            start += kWeights[i];
+        }
+        constexpr float gap = 8.f;
+        const float unit = (row.W() - gap * (kCols - 1)) / total;
+        const float l = row.L + start * unit + col * gap;
+        const IRECT r(l, row.T, l + kWeights[col] * unit, row.B);
+        if (part == 1)
+          return r.GetFromTop(2.f * th::kGrid);
+        if (part == 2)
+          return r.GetReducedFromTop(2.f * th::kGrid + 4.f);
+        return r;
+      };
+    };
+    std::vector<std::string> bandNames;
+    for (int k = 0; k < vr::dsp::kEqBands; k++)
+      bandNames.push_back("Band " + std::to_string(k + 1));
+    auto* bandMenu = new ActionMenu(IRECT(), "Band", bandNames, [this](int k) {
+      mEqSelected[mEqShowWet ? 1 : 0] = k;
+      RetargetEqEditor();
+    });
+    bandMenu->SetLabelFunc([this]() { return "Band " + std::to_string(mEqSelected[mEqShowWet ? 1 : 0] + 1); });
+    bandMenu->SetTooltip("Band to edit (bands that are on can also be picked on the graph)");
+    page.push_back(place(new ITextControl(IRECT(), "Selected band", th::Label(EAlign::Near), COLOR_TRANSPARENT), cell(0, 1)));
+    page.push_back(place(bandMenu, cell(0, 2)));
+
+    struct EditorField { const char* label; int field; bool menu; };
+    static const EditorField fields[] = {
+      { "On", vr::kEqOn, true }, { "Type", vr::kEqType, true }, { "Frequency", vr::kEqFreq, false },
+      { "Gain", vr::kEqGain, false }, { "Q", vr::kEqQ, false }, { "Slope", vr::kEqSlope, true },
+    };
+    mEqEditor.clear();
+    for (int i = 0; i < 6; i++)
+    {
+      const auto& f = fields[i];
+      const int param = vr::EqParam(false, 0, f.field);
+      IControl* c;
+      if (f.menu)
+      {
+        c = new EnumMenu(IRECT(), param, f.label); // its label above its box
+        page.push_back(place(c, cell(i + 1, 0)));
+      }
+      else
+      {
+        page.push_back(place(new ITextControl(IRECT(), f.label, th::Label(EAlign::Near), COLOR_TRANSPARENT), cell(i + 1, 1)));
+        c = new ValueField(IRECT(), param, true);
+        page.push_back(place(c, cell(i + 1, 2)));
+      }
+      mEqEditor.emplace_back(c, f.field);
+    }
+    auto* solo = new TextToggle(IRECT(), "Solo", "Solo on", [this](bool on) {
+      const int e = mEqShowWet ? 1 : 0;
+      mEqSolo[e] = on ? mEqSelected[e] : -1;
+    });
+    solo->SetStateFunc([this]() {
+      const int e = mEqShowWet ? 1 : 0;
+      return mEqSolo[e].load() >= 0 && mEqSolo[e].load() == mEqSelected[e];
+    });
+    solo->SetTooltip("Listen only to the region of the selected band (to find a resonance), with a smooth fade");
+    page.push_back(place(solo, cell(kCols - 1, 2)));
+    RetargetEqEditor();
+  }
+
+  // Mix page: levels and the dry signal options.
+  {
+    auto& page = mPages[kMixPage];
+    static const int mixKnobs[] = { vr::kDry, vr::kWet, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kSpatialization, vr::kWidth };
+    static constexpr int nMix = static_cast<int>(sizeof(mixKnobs) / sizeof(mixKnobs[0]));
+    page.push_back(place(new ITextControl(IRECT(), "Levels", th::Title().WithAlign(EAlign::Near), COLOR_TRANSPARENT),
+                         [content](const IRECT& b) { return content(b).GetFromTop(26.f); }));
+    for (int i = 0; i < nMix; i++)
+    {
+      page.push_back(place(new Knob(IRECT(), mixKnobs[i]), [content, i](const IRECT& b) {
+        return content(b).GetReducedFromTop(32.f).GetFromTop(th::kStripHeight - 2.f * th::kGrid).GetFromLeft(96.f * nMix)
+          .SubRectHorizontal(nMix, i).GetHPadded(-4.f);
+      }));
+    }
+    auto row = [content](int r) {
+      return [content, r](const IRECT& b) {
+        return content(b).GetReducedFromTop(32.f + th::kStripHeight + 8.f).GetFromLeft(360.f).GetFromTop(26.f).GetVShifted(r * 34.f);
+      };
+    };
+    page.push_back(place(new ITextControl(IRECT(), "Dry signal", th::Title().WithAlign(EAlign::Near), COLOR_TRANSPARENT), row(0)));
+    page.push_back(place(new EnumMenu(IRECT(), vr::kDryMode, "Dry", true), row(1)));
+    page.back()->SetTooltip("Spatialized: the dry signal as the microphones hear it. Raw input: the input unchanged (classic insert use)");
+    page.push_back(place(new EnumMenu(IRECT(), vr::kDirectInWet, "Direct sound in wet", true), row(2)));
+    page.back()->SetTooltip("On: the spatialized direct sound is also part of the wet signal (useful at 100 % wet, with the dry path off)");
+    page.push_back(place(new ITextControl(IRECT(),
+                                          "Signal path: input -> room (direct sound, early reflections, late reverb) -> "
+                                          "Dry EQ and Wet EQ -> Dry and Wet levels -> output.",
+                                          th::Body().WithAlign(EAlign::Near).WithVAlign(EVAlign::Top), COLOR_TRANSPARENT),
+                         [row](const IRECT& b) { return row(3)(b).GetFromTop(60.f).GetVShifted(8.f).GetHPadded(0.f); }));
+  }
+
   place(new TabBar(IRECT(), tabNames, [this](int index) { SelectPage(index); }), tabs);
   static_cast<TabBar*>(mLayout.back().first)->SetSelected(mSelectedPage);
   SelectPage(mSelectedPage);
@@ -790,6 +955,13 @@ void VibeReverb::OnReset()
   mDryGain.Reset(LevelToGain(GetParam(vr::kDry)->Value()));
   mWetGain.Reset(LevelToGain(GetParam(vr::kWet)->Value()));
 
+  for (int e = 0; e < 2; e++)
+  {
+    mEq[e].Prepare(sr);
+    mEq[e].SetSettings(vr::ReadEqSettings(*this, e == 1));
+    mEq[e].SetSolo(mEqSolo[e].load());
+    mEq[e].Reset();
+  }
   mEngine.SetSettings(ReadSettings());
   mEngine.Prepare(sr); // allocates; OnReset is not called on the audio thread
   mCpuLoad = 0.f;
@@ -823,6 +995,13 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   const int nIn = std::max(1, NInChansConnected());
   const bool rawDry = GetParam(vr::kDryMode)->Int() == 1; // classic insert use: the input, unprocessed
   const int nOut = NOutChansConnected();
+  const bool directInWet = GetParam(vr::kDirectInWet)->Bool();
+  for (int e = 0; e < 2; e++)
+  {
+    mEq[e].SetSettings(vr::ReadEqSettings(*this, e == 1));
+    mEq[e].SetSolo(mEqSolo[e].load());
+  }
+  mAudioRunning = true;
 
   // Processed in chunks so that the float scratch buffers have a fixed size.
   for (int pos = 0; pos < nFrames; pos += kChunk)
@@ -840,8 +1019,28 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 
     // Wet (early + late) and the direct sound picked up by the microphones.
     mEngine.Process(mInL.data(), mInR.data(), mWetL.data(), mWetR.data(), mDryL.data(), mDryR.data(), n);
-    const float* dryL = rawDry ? mInL.data() : mDryL.data();
-    const float* dryR = rawDry ? mInR.data() : mDryR.data();
+    if (directInWet)
+    {
+      // The spatialized direct sound also goes through the Wet path (Wet EQ and level).
+      for (int s = 0; s < n; s++)
+      {
+        mWetL[s] += mDryL[s];
+        mWetR[s] += mDryR[s];
+      }
+    }
+    if (rawDry)
+    {
+      std::copy(mInL.begin(), mInL.begin() + n, mDryL.begin());
+      std::copy(mInR.begin(), mInR.begin() + n, mDryR.begin());
+    }
+    const float* dryL = mDryL.data();
+    const float* dryR = mDryR.data();
+
+    // Equalizers, then the analyzer taps.
+    mEq[0].Process(mDryL.data(), mDryR.data(), n);
+    mEq[1].Process(mWetL.data(), mWetR.data(), n);
+    mEqSpectrum[0].Push(mDryL.data(), mDryR.data(), n);
+    mEqSpectrum[1].Push(mWetL.data(), mWetR.data(), n);
 
     // Dry + wet, then the output gain.
     for (int s = 0; s < n; s++)

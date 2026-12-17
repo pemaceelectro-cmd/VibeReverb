@@ -375,6 +375,16 @@ TextToggle::TextToggle(const IRECT& bounds, const char* offLabel, const char* on
 {
 }
 
+bool TextToggle::IsDirty()
+{
+  if (mStateFunc && mStateFunc() != mState)
+  {
+    mState = mStateFunc();
+    return true;
+  }
+  return IControl::IsDirty();
+}
+
 void TextToggle::Draw(IGraphics& g)
 {
   if (mState)

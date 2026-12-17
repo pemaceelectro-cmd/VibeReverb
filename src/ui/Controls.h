@@ -130,10 +130,16 @@ class TextToggle final : public IControl
 public:
   TextToggle(const IRECT& bounds, const char* offLabel, const char* onLabel, std::function<void(bool)> onChange, bool initialState = false);
 
+  /** Follows an outside state (and its labels may change), polled on every frame. */
+  void SetStateFunc(std::function<bool()> func) { mStateFunc = std::move(func); }
+  void SetLabels(std::string offLabel, std::string onLabel) { mOffLabel = std::move(offLabel); mOnLabel = std::move(onLabel); }
+
   void Draw(IGraphics& g) override;
+  bool IsDirty() override;
   void OnMouseDown(float x, float y, const IMouseMod& mod) override;
 
 private:
+  std::function<bool()> mStateFunc;
   std::string mOffLabel;
   std::string mOnLabel;
   std::function<void(bool)> mOnChange;

@@ -19,6 +19,9 @@ void EarlyReflections::Prepare(double sampleRate, double maxDelayS)
   for (auto& line : mDirectLines)
     line.Prepare(maxSamples);
   mMaxDelay = static_cast<float>(mSourceLines[0].MaxDelay() - kMaxChunk - 4);
+  const double rampSamples = std::max(16., kRampS * mFs);
+  mRampStep = static_cast<float>(1. / rampSamples);
+  mGlideMax = static_cast<float>(0.125 * rampSamples); // glides change the pitch by at most 12.5 %
   Clear();
 }
 
@@ -32,9 +35,20 @@ void EarlyReflections::Clear()
     for (auto& cap : cls)
       for (auto& bq : cap)
         bq.Clear();
-  for (auto& cap : mDirectFilters)
-    for (auto& bq : cap)
-      bq.Clear();
+  for (auto& set : mDirectFilters)
+    for (auto& cap : set)
+      for (auto& bq : cap)
+        bq.Clear();
+}
+
+void EarlyReflections::SetDirectDesign(int set, const BandArray& targetDb, const BandArray& freqs)
+{
+  const ReflectionEqDesign d = ReflectionEqDesigner::Design(freqs, targetDb, mFs);
+  for (auto& cap : mDirectFilters[set])
+    for (int k = 0; k < kReflSections; k++)
+      cap[k].SetCoeffs(d.sections[k]);
+  mDirectGain[set] = static_cast<float>(std::pow(10., d.gainDb / 20.));
+  mDirectDb[set] = targetDb;
 }
 
 EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray& freqs, bool stereoSource,
@@ -87,12 +101,13 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
 
   auto setTap = [&](Tap& tap, double dist, double gain, float minDelay) {
     const double delayS = dist / c - info.commonDelayS;
-    tap.targetDelay = std::clamp(static_cast<float>(delayS * mFs), minDelay, mMaxDelay);
-    tap.targetGain = static_cast<float>(gain);
+    tap.nextDelay = std::clamp(static_cast<float>(delayS * mFs), minDelay, mMaxDelay);
+    tap.nextGain = static_cast<float>(gain);
     if (snap)
     {
-      tap.delay = tap.targetDelay;
-      tap.gain = tap.targetGain;
+      tap.delay = tap.targetDelay = tap.nextDelay;
+      tap.gain = tap.targetGain = tap.nextGain;
+      tap.progress = 1.f;
     }
   };
 
@@ -179,110 +194,82 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
     directDb[b] = -keep * AirAttenuationDbPerMetre(freqs[b], room.temperatureC, room.humidityPct) * directDist;
     maxLoss = std::max(maxLoss, -directDb[b]);
   }
-  const bool filtered = maxLoss > 0.05;
-  if (filtered)
+  // Always filtered (a flat design at 0 %), so that changing the spatialization
+  // never switches the filter in or out; a new design crossfades from the old one.
+  (void)maxLoss;
+  mFreqs = freqs;
+  mDirectPending = directDb;
+  if (snap)
   {
-    mDirectDesign = ReflectionEqDesigner::Design(freqs, directDb, mFs);
-    for (auto& cap : mDirectFilters)
-      for (int k = 0; k < kReflSections; k++)
-        cap[k].SetCoeffs(mDirectDesign.sections[k]);
-    mDirectGain = static_cast<float>(std::pow(10., mDirectDesign.gainDb / 20.));
+    SetDirectDesign(mDirectActive, directDb, freqs);
+    mDirectFade = 1.f;
   }
-  else
-  {
-    mDirectGain = 1.f;
-  }
-  if (filtered && !mDirectFiltered)
-    for (auto& cap : mDirectFilters)
-      for (auto& bq : cap)
-        bq.Clear();
-  mDirectFiltered = filtered;
   return info;
 }
 
-void EarlyReflections::RenderTap(DelayLine& line, Tap& tap, float* bus, int n)
+namespace {
+
+/** Fractional read at `age` samples back: cubic when possible, linear for the newest samples. */
+inline float ReadAt(const DelayLine& line, float age)
 {
-  if (tap.gain == 0.f && tap.targetGain == 0.f)
-  {
-    tap.delay = tap.targetDelay;
-    return;
-  }
-  const float gainStep = (tap.targetGain - tap.gain) / n;
-  const float jump = tap.targetDelay - tap.delay;
-  if (jump == 0.f && gainStep == 0.f)
-  {
-    // Steady tap (the usual case): fixed interpolation coefficients.
-    line.AccumulateCubic(tap.delay, tap.gain, bus, n);
-    return;
-  }
-  if (std::abs(jump) <= 0.5f * n)
-  {
-    // Glide: the delay moves by at most 1/2 sample per sample.
-    const float delayStep = jump / n;
-    float d = tap.delay, gn = tap.gain;
-    for (int i = 0; i < n; i++)
-    {
-      d += delayStep;
-      gn += gainStep;
-      // Read(1) is the newest sample (n - 1); sample i is (n - i) reads back.
-      bus[i] += gn * line.ReadCubic(d + static_cast<float>(n - i));
-    }
-  }
-  else
-  {
-    // Large jump: crossfade from the old position to the new one.
-    for (int i = 0; i < n; i++)
-    {
-      const float t = (i + 1) / static_cast<float>(n);
-      const float age = static_cast<float>(n - i);
-      const float oldV = line.ReadCubic(tap.delay + age);
-      const float newV = line.ReadCubic(tap.targetDelay + age);
-      bus[i] += (1.f - t) * tap.gain * oldV + t * tap.targetGain * newV;
-    }
-  }
-  tap.delay = tap.targetDelay;
-  tap.gain = tap.targetGain;
+  return age >= 2.f ? line.ReadCubic(age) : line.ReadLinear(age);
 }
 
-void EarlyReflections::RenderShortTap(DelayLine& line, Tap& tap, float* bus, int n)
+} // namespace
+
+void EarlyReflections::RenderTap(DelayLine& line, Tap& tap, float* bus, int n)
 {
-  if (tap.gain == 0.f && tap.targetGain == 0.f)
+  // Start the next ramp once the previous one has ended.
+  if (tap.progress >= 1.f)
   {
     tap.delay = tap.targetDelay;
-    return;
-  }
-  if (tap.delay >= 1.f && tap.targetDelay >= 1.f)
-  {
-    RenderTap(line, tap, bus, n);
-    return;
-  }
-  // Linear interpolation (ReadCubic needs one sample newer than the read position).
-  const float jump = tap.targetDelay - tap.delay;
-  if (std::abs(jump) <= 0.5f * n)
-  {
-    // Glide, as in RenderTap.
-    const float gainStep = (tap.targetGain - tap.gain) / n;
-    const float delayStep = jump / n;
-    float d = tap.delay, gn = tap.gain;
-    for (int i = 0; i < n; i++)
+    tap.gain = tap.targetGain;
+    if (tap.nextDelay != tap.targetDelay || tap.nextGain != tap.targetGain)
     {
-      d += delayStep;
-      gn += gainStep;
-      bus[i] += gn * line.ReadLinear(d + static_cast<float>(n - i));
+      tap.targetDelay = tap.nextDelay;
+      tap.targetGain = tap.nextGain;
+      tap.crossfade = std::abs(tap.targetDelay - tap.delay) > mGlideMax;
+      tap.progress = 0.f;
     }
   }
-  else
+
+  if (tap.progress >= 1.f)
   {
-    // Large jump: crossfade.
-    for (int i = 0; i < n; i++)
+    // Steady tap (the usual case).
+    if (tap.gain == 0.f)
+      return;
+    if (tap.delay >= 1.f)
     {
-      const float t = (i + 1) / static_cast<float>(n);
-      const float age = static_cast<float>(n - i);
-      bus[i] += (1.f - t) * tap.gain * line.ReadLinear(tap.delay + age) + t * tap.targetGain * line.ReadLinear(tap.targetDelay + age);
+      line.AccumulateCubic(tap.delay, tap.gain, bus, n);
+    }
+    else
+    {
+      // Read(1) is the newest sample (n - 1); sample i is (n - i) reads back.
+      for (int i = 0; i < n; i++)
+        bus[i] += tap.gain * line.ReadLinear(tap.delay + static_cast<float>(n - i));
+    }
+    return;
+  }
+
+  const float p0 = tap.progress;
+  tap.progress = std::min(1.f, p0 + n * mRampStep);
+  if (tap.gain == 0.f && tap.targetGain == 0.f)
+    return;
+  for (int i = 0; i < n; i++)
+  {
+    const float p = std::min(1.f, p0 + (i + 1) * mRampStep);
+    const float age = static_cast<float>(n - i);
+    if (tap.crossfade)
+    {
+      bus[i] += (1.f - p) * tap.gain * ReadAt(line, tap.delay + age) + p * tap.targetGain * ReadAt(line, tap.targetDelay + age);
+    }
+    else
+    {
+      const float d = tap.delay + p * (tap.targetDelay - tap.delay);
+      const float g = tap.gain + p * (tap.targetGain - tap.gain);
+      bus[i] += g * ReadAt(line, d + age);
     }
   }
-  tap.delay = tap.targetDelay;
-  tap.gain = tap.targetGain;
 }
 
 void EarlyReflections::Process(const float* rawL, const float* rawR, const float* preL, const float* preR,
@@ -319,12 +306,13 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
       Tap& tap = mDirectTaps[s][k];
       if (direct)
       {
-        RenderShortTap(directLine, tap, direct[k], n);
+        RenderTap(directLine, tap, direct[k], n);
       }
       else
       {
-        tap.delay = tap.targetDelay;
-        tap.gain = tap.targetGain;
+        tap.delay = tap.targetDelay = tap.nextDelay;
+        tap.gain = tap.targetGain = tap.nextGain;
+        tap.progress = 1.f;
       }
     }
   }
@@ -348,33 +336,67 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
     }
   }
 
-  // Air absorption of the direct path.
-  if (direct && mDirectFiltered)
+  // Air absorption of the direct path (crossfading to a new design when it changed).
+  if (mDirectFade >= 1.f && mDirectPending != mDirectDb[mDirectActive])
   {
+    const int next = 1 - mDirectActive;
+    SetDirectDesign(next, mDirectPending, mFreqs);
+    // Start the new filters from the old ones' state: their designs are close.
+    for (int k = 0; k < kMaxCapsules; k++)
+      for (int j = 0; j < kReflSections; j++)
+      {
+        mDirectFilters[next][k][j].z1 = mDirectFilters[mDirectActive][k][j].z1;
+        mDirectFilters[next][k][j].z2 = mDirectFilters[mDirectActive][k][j].z2;
+      }
+    mDirectActive = next;
+    mDirectFade = 0.f;
+  }
+  if (direct)
+  {
+    const int cur = mDirectActive, old = 1 - mDirectActive;
+    const float f0 = mDirectFade;
     for (int k = 0; k < nCaps; k++)
     {
       float* d = direct[k];
-      auto& chain = mDirectFilters[k];
+      auto& chain = mDirectFilters[cur][k];
+      auto& oldChain = mDirectFilters[old][k];
       for (int i = 0; i < n; i++)
       {
         float v = d[i];
         for (auto& bq : chain)
           v = bq.Process(v);
-        d[i] = mDirectGain * v;
+        v *= mDirectGain[cur];
+        if (f0 < 1.f)
+        {
+          const float p = std::min(1.f, f0 + (i + 1) * mRampStep);
+          float w = d[i];
+          for (auto& bq : oldChain)
+            w = bq.Process(w);
+          v = p * v + (1.f - p) * mDirectGain[old] * w;
+        }
+        d[i] = v;
       }
     }
   }
+  if (mDirectFade < 1.f)
+    mDirectFade = std::min(1.f, mDirectFade + n * mRampStep);
 
-  // Capsules of a previous, larger array have now faded out: stop processing them.
-  if (mLiveCapsules > mArray.count)
+  // Capsules of a previous, larger array have faded out: stop processing them.
+  bool extraBusy = false;
+  for (const auto& taps : mTaps)
+    for (const Tap& tap : taps)
+      if (tap.capsule >= mArray.count && (tap.gain != 0.f || tap.targetGain != 0.f || tap.nextGain != 0.f))
+        extraBusy = true;
+  if (mLiveCapsules > mArray.count && !extraBusy)
   {
     for (int k = mArray.count; k < mLiveCapsules; k++)
     {
       for (auto& cls : mFilters)
         for (auto& bq : cls[k])
           bq.Clear();
-      for (auto& bq : mDirectFilters[k])
-        bq.Clear();
+      for (auto& set : mDirectFilters)
+        for (auto& bq : set[k])
+          bq.Clear();
     }
     mLiveCapsules = mArray.count;
   }

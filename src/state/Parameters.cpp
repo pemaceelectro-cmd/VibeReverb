@@ -129,6 +129,47 @@ void InitParameters(iplug::IPluginBase& plugin)
   plugin.GetParam(kMicCentreOffset)->InitDouble("Centre mic forward", mics.centreOffsetM * 100., 0., 300., 1., "cm", 0, "Microphones");
   plugin.GetParam(kMicCentreLevel)->InitDouble("Centre mic level", mics.centreLevelDb, -24., 6., 0.1, "dB", 0, "Microphones");
   plugin.GetParam(kDryMode)->InitEnum("Dry signal", 0, { "Spatialized", "Raw input" }, 0, "Mix");
+
+  // --- Equalizers (M4) ---
+  plugin.GetParam(kDirectInWet)->InitBool("Direct in wet", false, "", 0, "Mix", "Off", "On");
+  for (int e = 0; e < 2; e++)
+  {
+    const bool wet = e == 1;
+    const char* eq = wet ? "Wet EQ" : "Dry EQ";
+    for (int b = 0; b < dsp::kEqBands; b++)
+    {
+      char name[48];
+      auto label = [&](const char* field) {
+        std::snprintf(name, sizeof(name), "%s %d %s", eq, b + 1, field);
+        return name;
+      };
+      plugin.GetParam(EqParam(wet, b, kEqOn))->InitBool(label("On"), false, "", 0, eq, "Off", "On");
+      plugin.GetParam(EqParam(wet, b, kEqType))->InitEnum(label("Type"), 0,
+        { "Bell", "Low shelf", "High shelf", "High-pass", "Low-pass", "Notch", "Band-pass", "Tilt" }, 0, eq);
+      plugin.GetParam(EqParam(wet, b, kEqFreq))->InitDouble(label("Freq"), dsp::DefaultEqFreq(b), 20., 20000., 1., "Hz", 0, eq,
+                                                            IParam::ShapeExp(), IParam::kUnitFrequency);
+      plugin.GetParam(EqParam(wet, b, kEqGain))->InitDouble(label("Gain"), 0., -24., 24., 0.1, "dB", 0, eq);
+      plugin.GetParam(EqParam(wet, b, kEqQ))->InitDouble(label("Q"), 0.71, 0.1, 18., 0.01, "", 0, eq, IParam::ShapeExp());
+      plugin.GetParam(EqParam(wet, b, kEqSlope))->InitEnum(label("Slope"), 0, { "12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct" }, 0, eq);
+    }
+  }
+}
+
+dsp::EqSettings ReadEqSettings(const iplug::IPluginBase& plugin, bool wet)
+{
+  dsp::EqSettings s;
+  for (int b = 0; b < dsp::kEqBands; b++)
+  {
+    auto v = [&](int field) { return plugin.GetParam(EqParam(wet, b, field))->Value(); };
+    auto& band = s.bands[b];
+    band.on = v(kEqOn) > 0.5;
+    band.type = static_cast<dsp::EqType>(std::clamp(static_cast<int>(v(kEqType) + 0.5), 0, dsp::kNumEqTypes - 1));
+    band.freqHz = v(kEqFreq);
+    band.gainDb = v(kEqGain);
+    band.q = v(kEqQ);
+    band.slope = std::clamp(static_cast<int>(v(kEqSlope) + 0.5), 0, 3);
+  }
+  return s;
 }
 
 } // namespace vr

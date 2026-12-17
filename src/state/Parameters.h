@@ -6,10 +6,14 @@
 #pragma once
 
 #include "dsp/DecayBands.h"
+#include "dsp/ParametricEq.h"
 
 namespace iplug { class IPluginBase; }
 
 namespace vr {
+
+/** Fields of an EQ band, in parameter order. */
+enum EEqField { kEqOn = 0, kEqType, kEqFreq, kEqGain, kEqQ, kEqSlope, kEqFields };
 
 enum EParams
 {
@@ -67,8 +71,17 @@ enum EParams
   kMicCentreLevel,  // dB, Decca tree centre capsule in L and R
   kDryMode,         // enum: Spatialized, Raw input
 
-  kNumParams
+  // --- Equalizers and mix (M4) ---
+  kDirectInWet,     // bool: the spatialized direct sound is also sent through the Wet path
+  // Dry EQ then Wet EQ: 12 bands x kEqFields (On, Type, Freq, Gain, Q, Slope).
+  kDryEqFirst,
+  kWetEqFirst = kDryEqFirst + 12 * 6,
+
+  kNumParams = kWetEqFirst + 12 * 6
 };
+
+/** Parameter of a field of an EQ band (wet: Wet EQ, else Dry EQ). */
+inline int EqParam(bool wet, int band, int field) { return (wet ? kWetEqFirst : kDryEqFirst) + band * kEqFields + field; }
 
 /** First absorption parameter of each surface class (walls, ceiling, floor). */
 inline constexpr int kAbsFirst[3] = { kAbsWallsFirst, kAbsCeilingFirst, kAbsFloorFirst };
@@ -81,5 +94,8 @@ constexpr int kStateVersion = 1;
 
 /** Declares every parameter: name, range, default, unit and display shape. */
 void InitParameters(iplug::IPluginBase& plugin);
+
+/** Reads the 72 parameters of the Dry or Wet equalizer. */
+dsp::EqSettings ReadEqSettings(const iplug::IPluginBase& plugin, bool wet);
 
 } // namespace vr

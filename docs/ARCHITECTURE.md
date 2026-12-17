@@ -467,7 +467,7 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 
 Still open: whether the Standalone APP target ships in releases or only in development builds.
 
-### 15.1 Implementation notes (M1 to M3, 2026-12-17)
+### 15.1 Implementation notes (M1 to M4, 2026-12-17)
 
 These choices were made while building M1 and M2. They refine the plan above.
 
@@ -480,7 +480,17 @@ These choices were made while building M1 and M2. They refine the plan above.
 * **Pickup (M3).** The listener carries one of 7 stereo arrays (`src/spatial/MicArray.h`): A/B, XY, ORTF (default), NOS, Blumlein, Decca tree (3 capsules) and Mid-Side (decoded L = M + S, R = M − S). Choosing an array in the UI loads its usual spacing, angle and pattern; all three stay editable, and the pattern is continuous (p from 0 to 1). The Decca centre capsule has its own forward distance and level.
 * **Spatialized dry signal (M3).** The direct sound is rendered like an order-0 image: one tap per source and capsule, read from the input *before* the pre-delay. In normalized mode (Spatialization 0 %) the nearest capsule has no delay (taps shorter than one sample use linear interpolation) and the loudest output channel is at input level; the gain is normalized on the sum over the capsules of each output (pattern / distance), which also covers the Decca centre and Mid-Side decoding. Air absorption on the direct path is scaled by the spatialization amount, so the dry signal is untouched at 0 %. A *Dry signal* option selects *Raw input* for classic insert use.
 * **Late field per capsule (M3).** The FDN has 3 mutually orthogonal outputs (even lines, odd lines, and all lines with a third sign pattern). After the output all-passes, each output is split by a one-pole crossover; in each band a lower-triangular (Cholesky) mix gives the capsules the target coherence, and each capsule is scaled by its diffuse-field sensitivity. The coherence model is the coincident first-order formula times sin(kd)/kd (Cook et al. 1955) for spaced capsules, evaluated at kd = 0.5 below the crossover and at kd = π above it; the crossover sits at kd = 1 for the mean capsule spacing. Measured in the tests: XY cardioids 0.76 (target 0.75), Blumlein 0.02 (target 0), A/B omnis 1 m apart around 2 kHz 0.03 (target 0).
-* **Deferred from §6:** the high-frequency narrowing of omnis, separate patterns for the left/right and centre capsules, and the *Include direct path in wet* option (M4, Mix tab).
+* **Deferred from §6:** the high-frequency narrowing of omnis, and separate patterns for the left/right and centre capsules.
+* **Equalizers (M4).** `src/dsp/ParametricEq.*` (not `src/dsp/eq/`). Bell, notch and band-pass use the cookbook's bandwidth warping compensation (BW × w0 / sin w0); shelves use the cookbook's shelf slope. Frequency, gain and Q are smoothed (20 ms) and the coefficients are recomputed every 16 samples while they move, rather than every sample: the steps are inaudible and the cost is 16 times lower. Type, slope and on/off changes crossfade over 20 ms between two filter slots. A Q above 0.71 on a 12 dB/oct high- or low-pass gives a resonance; slopes of 24 to 48 dB/oct are pure Butterworth. Tilt is a low shelf at −g/2 and a high shelf at +g/2 at the same frequency.
+* **Solo and analyzer (M4).** Solo is chosen on the Equalizer tab (Alt+click or the *Solo* button), applies only to the equalizer on screen, and is cleared when switching between Dry and Wet. The analyzer shows the equalized signal (post-EQ only): the audio thread writes it to a lock-free ring buffer of atomic floats, and the UI computes a 4096-point Hann FFT on each frame, with a fast rise and a slow fall. A pre-EQ trace is left for later.
+* **EQ parameters (M4).** 2 × 12 bands × 6 fields (*On*, *Type*, *Freq*, *Gain*, *Q*, *Slope*) = 144 parameters, appended after the M3 parameters, plus *Direct in wet*. The band editor under the graph is one set of controls retargeted to the selected band.
+* **Signal path (M4).** Input → room (direct sound, early reflections, late reverb) → Dry EQ and Wet EQ → Dry and Wet levels → output. *Direct in wet* adds the spatialized direct sound to the wet path, before the Wet EQ. With *Dry signal: Raw input*, the Dry EQ processes the input itself.
+* **Click-free changes (M4).** Changing the array, the FDN order, the decay mode or the spatialization is tested for clicks (largest second difference of the output with a 220 Hz sine below 0.03; measured 0.002 to 0.007). The fixes this needed:
+  * an FDN order change moves the *input* from the old network to the new one with an equal-power crossfade, instead of switching the output;
+  * every tap (direct and reflections) changes over a 6 ms ramp: a glide for small delay changes, a crossfade between the two read positions for larger ones; a request that arrives during a ramp waits for its end;
+  * the late matrices, the output mixes and the early and late gains are smoothed like the other derived values;
+  * the direct path's air filter is always in circuit (flat at 0 %), and a new design crossfades from the previous one.
+* **Old states.** A state saved by an earlier version has fewer parameters: the missing ones take their defaults, and the load succeeds.
 
 ---
 

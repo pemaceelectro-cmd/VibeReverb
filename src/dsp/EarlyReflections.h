@@ -79,13 +79,22 @@ public:
   /** Tap data, for the tests. */
   struct Tap
   {
-    float delay = 1.f;       // samples (current); image taps >= 1, direct taps >= 0
+    // A change of delay or gain is a ramp of kRampS seconds from (delay, gain) to
+    // (targetDelay, targetGain): a glide for small delay changes, a crossfade between
+    // the two positions for larger ones. A request arriving during a ramp waits in
+    // (nextDelay, nextGain) until the ramp ends.
+    float delay = 1.f;       // samples; image taps >= 1, direct taps >= 0
+    float gain = 0.f;
     float targetDelay = 1.f;
-    float gain = 0.f;        // current
     float targetGain = 0.f;
+    float nextDelay = 1.f;
+    float nextGain = 0.f;
+    float progress = 1.f;    // 0..1 along the ramp (1 = steady)
+    bool crossfade = false;
     int cls = 0;
     int capsule = 0;
   };
+  static constexpr double kRampS = 0.006;
   const Tap& GetTap(int source, int index) const { return mTaps[source][index]; }
   const Tap& GetDirectTap(int source, int capsule) const { return mDirectTaps[source][capsule]; }
   const ReflectionEqDesign& GetClassDesign(int cls) const { return mDesigns[cls]; }
@@ -102,14 +111,21 @@ private:
   int mLiveCapsules = 2; // capsules with taps still sounding (old and new array during a change)
 
   // Air absorption of the direct path, one cascade per capsule.
-  ReflectionEqDesign mDirectDesign {};
-  bool mDirectFiltered = false;
-  float mDirectGain = 1.f;
-  std::array<std::array<Biquad, kReflSections>, kMaxCapsules> mDirectFilters {};
+  // A new design crossfades from the previous filters over kRampS (two sets, A and B).
+  using DirectChain = std::array<Biquad, kReflSections>;
+  std::array<std::array<DirectChain, kMaxCapsules>, 2> mDirectFilters {};
+  std::array<float, 2> mDirectGain { 1.f, 1.f };
+  std::array<BandArray, 2> mDirectDb {};     // target of each set
+  BandArray mDirectPending {};               // latest requested target
+  int mDirectActive = 0;
+  float mDirectFade = 1.f;                   // 0..1 progress of the crossfade to the active set
+  void SetDirectDesign(int set, const BandArray& targetDb, const BandArray& freqs);
+  BandArray mFreqs {};
 
+  /** Adds a tap to a bus. Direct taps may be shorter than one sample (no latency in normalized mode). */
   void RenderTap(DelayLine& line, Tap& tap, float* bus, int n);
-  /** Direct taps may be shorter than one sample (no latency in normalized mode). */
-  void RenderShortTap(DelayLine& line, Tap& tap, float* bus, int n);
+  float mRampStep = 1.f / 288.f; // progress per sample
+  float mGlideMax = 36.f;        // samples: larger delay changes crossfade
 
   std::array<ReflectionEqDesign, acoustics::kNumReflectionClasses> mDesigns {};
   // Class filters: one cascade per class and capsule.

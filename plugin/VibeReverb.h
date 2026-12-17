@@ -9,6 +9,7 @@
 
 #include "dsp/ReverbEngine.h"
 #include "dsp/Smoother.h"
+#include "dsp/Spectrum.h"
 #include "state/Parameters.h"
 
 #include <array>
@@ -79,6 +80,14 @@ private:
   std::vector<std::pair<IControl*, std::function<IRECT(const IRECT&)>>> mLayout;
   std::vector<std::vector<IControl*>> mPages; // controls of each tab page
   int mSelectedPage = 0;
+
+  // Equalizer page: which EQ is shown (false: Dry, true: Wet), the selected band
+  // of each, and the band editor controls (retargeted to the selected band).
+  bool mEqShowWet = false;
+  bool mEqAnalyzer = true;
+  int mEqSelected[2] { 0, 0 };
+  std::vector<std::pair<IControl*, int>> mEqEditor; // control, band field
+  void RetargetEqEditor();
 #endif
 
 #if defined(APP_API)
@@ -86,6 +95,12 @@ private:
   // feedback into the speakers). The input is on at start.
   std::atomic<bool> mAppInputEnabled { true };
 #endif
+
+  // Equalizers: band solo requested by the UI (-1: none) and the analyzer taps
+  // (post-EQ signal of each path), written by the audio thread.
+  std::atomic<int> mEqSolo[2] { -1, -1 };
+  vr::dsp::SpectrumTap mEqSpectrum[2];
+  std::atomic<bool> mAudioRunning { false };
 
   // Share of the real-time budget used by ProcessBlock (smoothed), for the Engine page.
   std::atomic<float> mCpuLoad { 0.f };
@@ -96,6 +111,7 @@ private:
 #if IPLUG_DSP
   static constexpr int kChunk = 256; // processing chunk (float scratch buffers)
   vr::dsp::ReverbEngine mEngine;
+  vr::dsp::ParametricEq mEq[2]; // Dry, Wet
   std::array<float, kChunk> mInL {}, mInR {}, mWetL {}, mWetR {}, mDryL {}, mDryR {};
   vr::dsp::OnePoleSmoother mInputGain, mOutputGain, mDryGain, mWetGain;
   IPeakAvgSender<2> mInputMeterSender { -72.0, true, 10.0f, 5.0f, 150.0f, 1000.0f };

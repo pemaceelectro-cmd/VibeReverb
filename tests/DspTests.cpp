@@ -17,6 +17,7 @@
 #include "dsp/ReflectionEq.h"
 #include "state/FactoryPresets.h"
 #include "spatial/MicArray.h"
+#include "dsp/ParametricEq.h"
 
 #include <algorithm>
 #include <chrono>
@@ -708,6 +709,172 @@ TEST_CASE("Late field: coherence between left and right follows the array")
     const double rho = Correlation(l, r, static_cast<int>(0.3 * fs), static_cast<int>(1.8 * fs));
     std::printf("     %-9s late-field coherence %.2f (target %.2f)\n", GetArrayDefaults(k.type).name, rho, k.expected);
     CHECK_MSG(std::abs(rho - k.expected) < 0.12, "%s: coherence %.2f, expected %.2f", GetArrayDefaults(k.type).name, rho, k.expected);
+  }
+}
+
+
+// ---------------------------------------------------------------------------
+// M4: equalizers and click-free changes
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/** Steady-state gain (dB) of an EQ for a sine at f, measured after the transient. */
+double MeasureEqGainDb(ParametricEq& eq, double f, double fs)
+{
+  const int n = static_cast<int>(0.5 * fs);
+  std::vector<float> l(n), r(n);
+  for (int i = 0; i < n; i++)
+    l[i] = r[i] = static_cast<float>(std::sin(2. * kPi * f * i / fs));
+  eq.Reset();
+  eq.Process(l.data(), r.data(), n);
+  double e = 0.;
+  for (int i = n / 2; i < n; i++)
+    e += l[i] * l[i];
+  return 10. * std::log10(e / (n / 2) / 0.5);
+}
+
+/** Largest second difference |y[n] - 2 y[n-1] + y[n-2]|: a click shows up as a spike. */
+double MaxSecondDifference(const std::vector<float>& y, int from)
+{
+  double m = 0.;
+  for (size_t i = std::max(2, from); i < y.size(); i++)
+    m = std::max(m, std::abs(static_cast<double>(y[i]) - 2. * y[i - 1] + y[i - 2]));
+  return m;
+}
+
+} // namespace
+
+TEST_CASE("Equalizer: band shapes and measured gains")
+{
+  const double fs = 48000.;
+  ParametricEq eq;
+  eq.Prepare(fs);
+  EqSettings s;
+  s.bands[0] = { true, EqType::Bell, 1000., 6., 1., 0 };
+  eq.SetSettings(s);
+  CHECK_MSG(std::abs(MeasureEqGainDb(eq, 1000., fs) - 6.) < 0.1, "bell +6 dB at its centre: %.2f", MeasureEqGainDb(eq, 1000., fs));
+  CHECK_MSG(std::abs(MeasureEqGainDb(eq, 100., fs)) < 0.3, "bell flat a decade away: %.2f", MeasureEqGainDb(eq, 100., fs));
+  CHECK_MSG(std::abs(EqBandResponseDb(s.bands[0], 1000., fs) - 6.) < 1e-6, "bell response function");
+
+  // High-pass 48 dB/oct at 1 kHz: -3 dB at the corner, about -48 dB an octave below.
+  s.bands[0] = { true, EqType::HighPass, 1000., 0., 0.71, 3 };
+  eq.SetSettings(s);
+  const double corner = MeasureEqGainDb(eq, 1000., fs), octave = MeasureEqGainDb(eq, 500., fs);
+  CHECK_MSG(std::abs(corner + 3.) < 0.3 && std::abs(octave + 48.2) < 1., "HP 48: corner %.2f dB, octave below %.2f dB", corner, octave);
+
+  // Bell near Nyquist keeps its width at 44.1 and 96 kHz (warping compensation):
+  // the response one octave above the centre (10 -> 20 kHz) is nearly the same.
+  const EqBandSettings hi { true, EqType::Bell, 10000., 12., 1.4, 0 };
+  const double at44 = EqBandResponseDb(hi, 14142., 44100.), at96 = EqBandResponseDb(hi, 14142., 96000.);
+  CHECK_MSG(std::abs(at44 - at96) < 1.5, "bell half an octave above 10 kHz: %.2f dB at 44.1 kHz, %.2f dB at 96 kHz", at44, at96);
+
+  // Tilt: 0 dB at its frequency, -g/2 and +g/2 at the extremes.
+  const EqBandSettings tilt { true, EqType::Tilt, 1000., 6., 0.71, 0 };
+  CHECK(std::abs(EqBandResponseDb(tilt, 1000., fs)) < 0.1);
+  CHECK(std::abs(EqBandResponseDb(tilt, 20., fs) + 3.) < 0.2 && std::abs(EqBandResponseDb(tilt, 20000., fs) - 3.) < 0.3);
+}
+
+TEST_CASE("Equalizer: changing every setting while audio plays makes no click")
+{
+  const double fs = 48000.;
+  ParametricEq eq;
+  eq.Prepare(fs);
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<double> u(0., 1.);
+  const int n = static_cast<int>(4. * fs);
+  std::vector<float> l(n), r(n);
+  for (int i = 0; i < n; i++)
+    l[i] = r[i] = static_cast<float>(0.5 * std::sin(2. * kPi * 220. * i / fs));
+  EqSettings s;
+  eq.SetSettings(s);
+  eq.Reset();
+  constexpr int kBlock = 128;
+  for (int pos = 0; pos < n; pos += kBlock)
+  {
+    if ((pos / kBlock) % 8 == 0)
+    {
+      // Random new settings for a random band: on/off, type, slope, frequency, gain, Q.
+      EqBandSettings& b = s.bands[static_cast<int>(u(rng) * kEqBands) % kEqBands];
+      b.on = u(rng) < 0.8;
+      b.type = static_cast<EqType>(static_cast<int>(u(rng) * kNumEqTypes) % kNumEqTypes);
+      b.slope = static_cast<int>(u(rng) * 4.) % 4;
+      b.freqHz = 60. * std::pow(100., u(rng));
+      b.gainDb = -12. + 24. * u(rng);
+      b.q = 0.4 * std::pow(10., u(rng));
+      eq.SetSettings(s);
+      eq.SetSolo(u(rng) < 0.2 ? static_cast<int>(u(rng) * kEqBands) % kEqBands : -1);
+    }
+    eq.Process(l.data() + pos, r.data() + pos, std::min(kBlock, n - pos));
+  }
+  // A 220 Hz sine of amplitude a has a second difference of a (2 pi 220 / fs)^2,
+  // about 0.0008 a. Even with +12 dB and resonances the peak stays far below the
+  // jump of a click (~0.1).
+  const double d2 = MaxSecondDifference(l, 0);
+  std::printf("     largest second difference %.4f\n", d2);
+  CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
+}
+
+TEST_CASE("Engine: switching arrays, order, decay mode and spatialization makes no click")
+{
+  using namespace vr::spatial;
+  const double fs = 48000.;
+  ReverbSettings s;
+  s.room.width = 10.; s.room.length = 14.; s.room.height = 5.;
+  s.room.source = { 5., 3., 1.5 };
+  s.room.listener = { 5., 9., 1.5 };
+  ReverbEngine engine;
+  engine.SetSettings(s);
+  engine.Prepare(fs);
+  const int n = static_cast<int>(6. * fs);
+  std::vector<float> in(n), wl(n), wr(n), dl(n), dr(n);
+  for (int i = 0; i < n; i++)
+    in[i] = static_cast<float>(0.5 * std::sin(2. * kPi * 220. * i / fs));
+  constexpr int kBlock = 256;
+  static const char* kWhat[] = { "array", "FDN order", "decay mode", "spatialization" };
+  for (int what = 0; what < 4; what++)
+  {
+    ReverbSettings t = s;
+    engine.SetSettings(t);
+    engine.Reset();
+    int step = 0;
+    for (int pos = 0; pos < n; pos += kBlock, step++)
+    {
+      if (step % 40 == 20)
+      {
+        const int k = step / 40;
+        if (what == 0)
+        {
+          t.mics.type = static_cast<ArrayType>(k % kNumArrayTypes);
+          const auto& d = GetArrayDefaults(t.mics.type);
+          t.mics.spacingM = d.spacingCm / 100.;
+          t.mics.angleDeg = d.angleDeg;
+          t.mics.pattern = d.pattern;
+        }
+        if (what == 1) t.order = Fdn::kOrders[k % 6];
+        if (what == 2) t.decayMode = static_cast<vr::acoustics::DecayMode>(k % 3);
+        if (what == 3) t.spatialization = (k % 2) ? 1. : 0.;
+        engine.SetSettings(t);
+      }
+      const int m = std::min(kBlock, n - pos);
+      engine.Process(in.data() + pos, in.data() + pos, wl.data() + pos, wr.data() + pos, dl.data() + pos, dr.data() + pos, m);
+    }
+    std::vector<float> outL(n);
+    for (int i = 0; i < n; i++)
+      outL[i] = wl[i] + dl[i];
+    int at = 0;
+    double d2 = 0.;
+    for (int i = static_cast<int>(0.2 * fs); i < n; i++)
+    {
+      const double v = std::abs(static_cast<double>(outL[i]) - 2. * outL[i - 1] + outL[i - 2]);
+      if (v > d2) { d2 = v; at = i; }
+    }
+    std::printf("     %-15s largest second difference %.4f at %.3f s (wet %.4f, dry %.4f)\n", kWhat[what], d2, at / fs,
+                std::abs(static_cast<double>(wl[at]) - 2. * wl[at - 1] + wl[at - 2]), std::abs(static_cast<double>(dl[at]) - 2. * dl[at - 1] + dl[at - 2]));
+    CHECK_MSG(d2 < 0.03, "%s: second difference %.4f", kWhat[what], d2);
+    if (d2 >= 0.03)
+      for (int i = at - 6; i < at + 4; i++)
+        std::printf("       %d (chunk pos %d): wet %.5f dry %.5f\n", i, i % 64, wl[i], dl[i]);
   }
 }
 
