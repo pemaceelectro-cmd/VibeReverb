@@ -18,6 +18,7 @@ It combines:
 * **Download:** the installer and the plug-in files are on the [Releases page](https://github.com/pemaceelectro-cmd/VibeReverb/releases).
 * **User guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
 * **Patents and third-party code:** [docs/PATENTS.md](docs/PATENTS.md).
+* **Techniques and sources:** [docs/REFERENCES.md](docs/REFERENCES.md).
 
 What it does:
 

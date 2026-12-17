@@ -480,6 +480,8 @@ These choices were made while building M1 and M2. They refine the plan above.
 
 ## References
 
+The complete list of techniques, where each is implemented and its sources, is in [REFERENCES.md](REFERENCES.md).
+
 * M. R. Schroeder, "Natural sounding artificial reverberation", JAES, 1962.
 * M. A. Gerzon, "Synthetic stereo reverberation", Studio Sound, 1971–72.
 * J. Stautner & M. Puckette, "Designing multi-channel reverberators", CMJ, 1982.
