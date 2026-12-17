@@ -110,6 +110,15 @@ vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
   r.temperatureC = value(vr::kTemperature);
   r.humidityPct = value(vr::kHumidity);
   r.formula = GetParam(vr::kRt60Formula)->Int() ? vr::acoustics::Rt60Formula::Sabine : vr::acoustics::Rt60Formula::Eyring;
+  auto& sh = r.shape;
+  sh.shape = static_cast<vr::acoustics::RoomShape>(std::clamp(GetParam(vr::kRoomShape)->Int(), 0, vr::acoustics::kNumRoomShapes - 1));
+  sh.naveWidth = value(vr::kNaveWidth);
+  sh.transeptWidth = value(vr::kTranseptWidth);
+  sh.rotundaSides = GetParam(vr::kRotundaSides)->Int();
+  sh.vaultRise = value(vr::kVaultRise);
+  sh.polygonCount = GetParam(vr::kPolyCount)->Int();
+  for (int i = 0; i < 2 * vr::acoustics::kMaxPolygonVertices; i++)
+    sh.polygon[i] = value(vr::kPolyFirst + i) / 100.;
 
   rs.preDelayMs = value(vr::kPreDelay);
   rs.earlyGain = LevelToGain(value(vr::kEarlyLevel));
@@ -440,20 +449,105 @@ void VibeReverb::SelectPage(int index)
     for (IControl* pControl : mPages[i])
       pControl->Hide(i != index);
   mShownFormat = -1;
+  mShownShape = -1;
   UpdateFormatPanels();
 }
 
 void VibeReverb::UpdateFormatPanels()
 {
   const int format = GetParam(vr::kOutputFormat)->Int();
-  if (format == mShownFormat)
+  const int shape = GetParam(vr::kRoomShape)->Int();
+  if (format == mShownFormat && shape == mShownShape)
     return;
   mShownFormat = format;
-  const bool onPage = mSelectedPage == kMicsPageIndex;
+  mShownShape = shape;
   for (auto& [pControl, mask] : mFormatControls)
-    pControl->Hide(!onPage || !(mask & (1 << format)));
+    pControl->Hide(mSelectedPage != kMicsPageIndex || !(mask & (1 << format)));
+  for (auto& [pControl, mask] : mShapeControls)
+    pControl->Hide(mSelectedPage != kRoomPageIndex || !(mask & (1 << shape)));
+  SelectCorner(mSelectedCorner);
   if (IGraphics* pUI = GetUI())
     pUI->SetAllControlsDirty();
+}
+
+std::vector<vr::acoustics::Vec2> VibeReverb::PolygonCorners() const
+{
+  std::vector<vr::acoustics::Vec2> c;
+  if (GetParam(vr::kRoomShape)->Int() != static_cast<int>(vr::acoustics::RoomShape::Polygon))
+    return c;
+  const double w = GetParam(vr::kRoomWidth)->Value(), l = GetParam(vr::kRoomLength)->Value();
+  const int n = std::clamp(GetParam(vr::kPolyCount)->Int(), 3, vr::acoustics::kMaxPolygonVertices);
+  for (int i = 0; i < n; i++)
+    c.push_back({ GetParam(vr::kPolyFirst + 2 * i)->Value() / 100. * w, GetParam(vr::kPolyFirst + 2 * i + 1)->Value() / 100. * l });
+  return c;
+}
+
+void VibeReverb::SelectCorner(int corner)
+{
+  const int n = std::clamp(GetParam(vr::kPolyCount)->Int(), 3, vr::acoustics::kMaxPolygonVertices);
+  mSelectedCorner = std::clamp(corner, 0, n - 1);
+  // The corner editor shows the selected corner's X and Y.
+  for (int axis = 0; axis < 2; axis++)
+  {
+    IControl* control = mCornerFields[axis];
+    if (!control)
+      continue;
+    const int idx = vr::kPolyFirst + 2 * mSelectedCorner + axis;
+    if (control->GetParamIdx() != idx)
+    {
+      control->SetParamIdx(idx);
+      control->SetValueFromDelegate(GetParam(idx)->GetNormalized());
+      control->SetTooltip(axis == 0 ? "Corner position across the room, in % of the width"
+                                    : "Corner position along the room, in % of the length");
+      control->SetDirty(false);
+    }
+  }
+}
+
+void VibeReverb::SetCorner(int corner, double fx, double fy)
+{
+  SetParamFromUI(vr::kPolyFirst + 2 * corner, std::clamp(fx, 0., 1.) * 100.);
+  SetParamFromUI(vr::kPolyFirst + 2 * corner + 1, std::clamp(fy, 0., 1.) * 100.);
+}
+
+void VibeReverb::InsertCorner(int afterCorner, double fx, double fy)
+{
+  const int n = GetParam(vr::kPolyCount)->Int();
+  if (n >= vr::acoustics::kMaxPolygonVertices)
+    return;
+  for (int j = n - 1; j > afterCorner; j--)
+    SetCorner(j + 1, GetParam(vr::kPolyFirst + 2 * j)->Value() / 100., GetParam(vr::kPolyFirst + 2 * j + 1)->Value() / 100.);
+  SetCorner(afterCorner + 1, fx, fy);
+  SetParamFromUI(vr::kPolyCount, n + 1);
+  SelectCorner(afterCorner + 1);
+}
+
+void VibeReverb::DeleteCorner(int corner)
+{
+  const int n = GetParam(vr::kPolyCount)->Int();
+  if (n <= 3)
+    return;
+  for (int j = corner; j < n - 1; j++)
+    SetCorner(j, GetParam(vr::kPolyFirst + 2 * (j + 1))->Value() / 100., GetParam(vr::kPolyFirst + 2 * (j + 1) + 1)->Value() / 100.);
+  SetParamFromUI(vr::kPolyCount, n - 1);
+  SelectCorner(std::min(corner, n - 2));
+}
+
+void VibeReverb::ApplyRoomShape(int shape)
+{
+  // Choosing the free polygon starts from the current outline, which can then be edited.
+  const int current = GetParam(vr::kRoomShape)->Int();
+  if (shape == static_cast<int>(vr::acoustics::RoomShape::Polygon) && current != shape)
+  {
+    const vr::dsp::ReverbSettings s = ReadSettings();
+    const double w = s.room.width, l = s.room.length;
+    const vr::acoustics::Plan plan = vr::acoustics::MakePlan(s.room.shape, w, l, 1.);
+    for (int i = 0; i < plan.n; i++)
+      SetCorner(i, plan.v[i].x / w, plan.v[i].y / l);
+    SetParamFromUI(vr::kPolyCount, plan.n);
+    mSelectedCorner = 0;
+  }
+  SetParamFromUI(vr::kRoomShape, shape);
 }
 
 void VibeReverb::UpdateVisualize()
@@ -646,8 +740,12 @@ std::string VibeReverb::RoomSummary() const
   for (int k = 4; k <= 8; k++)
     logRt += std::log(rt[k]);
   char buf[160];
-  std::snprintf(buf, sizeof(buf), "%.1f x %.1f x %.1f m   |   %.0f m3   |   RT60 %.2f s (mid)   |   mean free path %.1f m",
-                g.w, g.l, g.h, g.Volume(), std::exp(logRt / 5.), g.MeanFreePath());
+  if (g.shape == vr::acoustics::RoomShape::Shoebox)
+    std::snprintf(buf, sizeof(buf), "%.1f x %.1f x %.1f m   |   %.0f m3   |   RT60 %.2f s (mid)   |   mean free path %.1f m",
+                  g.w, g.l, g.h, g.Volume(), std::exp(logRt / 5.), g.MeanFreePath());
+  else
+    std::snprintf(buf, sizeof(buf), "Floor %.0f m2, %d walls   |   %.0f m3 (mean height %.1f m)   |   RT60 %.2f s (mid)",
+                  g.FloorArea(), g.plan.n, g.Volume(), g.h, std::exp(logRt / 5.));
   return buf;
 }
 
@@ -853,13 +951,98 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     };
     auto at = [cell](int column, int row) { return [cell, column, row](const IRECT& b) { return cell(b, column, row); }; };
 
+    vr::ui::PlanView::ShapeFuncs shapeFuncs;
+    shapeFuncs.plan = [this]() {
+      const vr::dsp::ReverbSettings s = ReadSettings();
+      return vr::acoustics::MakePlan(s.room.shape, s.room.width, s.room.length, 1.);
+    };
+    shapeFuncs.editable = [this]() { return GetParam(vr::kRoomShape)->Int() == static_cast<int>(vr::acoustics::RoomShape::Polygon); };
+    shapeFuncs.corners = [this]() { return PolygonCorners(); };
+    shapeFuncs.setCorner = [this](int i, double fx, double fy) { SetCorner(i, fx, fy); SelectCorner(i); };
+    shapeFuncs.insertCorner = [this](int i, double fx, double fy) { InsertCorner(i, fx, fy); };
+    shapeFuncs.deleteCorner = [this](int i) { DeleteCorner(i); };
+    shapeFuncs.selectedCorner = [this]() { return mSelectedCorner; };
+    shapeFuncs.selectCorner = [this](int i) { SelectCorner(i); };
+    plan->SetShapeFuncs(std::move(shapeFuncs));
+
+    constexpr int kShoebox = 1 << 0, kPolygon = 1 << 1, kBasilica = 1 << 2, kCross = 1 << 3, kRotunda = 1 << 4;
+    mShapeControls.clear();
+    auto forShapes = [&](int mask, size_t from) {
+      for (size_t i = from; i < page.size(); i++)
+        mShapeControls.emplace_back(page[i], mask);
+    };
+    (void)kShoebox;
+
     sectionTitle(page, "Room", at(0, 0));
-    labelledField(page, "Width", vr::kRoomWidth, at(0, 1));
-    labelledField(page, "Length", vr::kRoomLength, at(0, 2));
-    labelledField(page, "Height", vr::kRoomHeight, at(0, 3));
-    sectionTitle(page, "Air", at(0, 5));
-    labelledField(page, "Temperature", vr::kTemperature, at(0, 6));
-    labelledField(page, "Humidity", vr::kHumidity, at(0, 7));
+    {
+      std::vector<std::string> shapeNames { "Shoebox", "Polygon", "Basilica", "Latin cross", "Rotunda" };
+      auto* shapeMenu = new ActionMenu(IRECT(), "Shape", shapeNames, [this](int i) { ApplyRoomShape(i); });
+      shapeMenu->SetLabelFunc([this]() {
+        static const char* names[] = { "Shoebox", "Polygon", "Basilica", "Latin cross", "Rotunda" };
+        return std::string("Shape: ") + names[std::clamp(GetParam(vr::kRoomShape)->Int(), 0, 4)];
+      });
+      shapeMenu->SetTooltip("Shape of the plan: a shoebox, a free polygon (drag its corners on the plan), or a church template "
+                            "(basilica with apse, Latin cross, rotunda), all inside the width x length box");
+      page.push_back(place(shapeMenu, at(0, 1)));
+    }
+    labelledField(page, "Width", vr::kRoomWidth, at(0, 2));
+    labelledField(page, "Length", vr::kRoomLength, at(0, 3));
+    labelledField(page, "Height", vr::kRoomHeight, at(0, 4));
+    page.back()->SetTooltip("Height of the walls (under a vault: up to where the vault starts)");
+
+    size_t from = page.size();
+    labelledField(page, "Nave width", vr::kNaveWidth, at(0, 5));
+    page.back()->SetTooltip("Width of the nave: the apse of a basilica, the nave and choir of a cross, and the span of the vault");
+    forShapes(kBasilica | kCross, from);
+    from = page.size();
+    labelledField(page, "Transept", vr::kTranseptWidth, at(0, 6));
+    page.back()->SetTooltip("Depth of the transept arms, along the length of the church");
+    forShapes(kCross, from);
+    from = page.size();
+    labelledField(page, "Sides", vr::kRotundaSides, at(0, 5));
+    page.back()->SetTooltip("Number of walls of the rotunda (a polygon approximating a circle or an oval)");
+    forShapes(kRotunda, from);
+    from = page.size();
+    labelledField(page, "Vault rise", vr::kVaultRise, at(0, 7));
+    page.back()->SetTooltip("Height of the vault (or dome) above the walls: adds volume and ceiling surface; the image sources "
+                            "use the equivalent flat ceiling (volume / floor area)");
+    forShapes(kBasilica | kCross | kRotunda, from);
+
+    // Free polygon: corner editor (the corner selected on the plan, or with the arrows).
+    from = page.size();
+    page.push_back(place(new IconButton(IRECT(), IconButton::Icon::Prev, [this]() {
+                           const int n = GetParam(vr::kPolyCount)->Int();
+                           SelectCorner((mSelectedCorner + n - 1) % n);
+                         }),
+                         [at](const IRECT& b) { return at(0, 5)(b).GetFromLeft(24.f); }));
+    page.back()->SetTooltip("Previous corner");
+    page.push_back(place(new LiveText(IRECT(), [this]() {
+                           char buf[48];
+                           std::snprintf(buf, sizeof(buf), "Corner %d of %d", mSelectedCorner + 1, GetParam(vr::kPolyCount)->Int());
+                           return std::string(buf);
+                         }, th::Body(EAlign::Center)),
+                         [at](const IRECT& b) { return at(0, 5)(b).GetReducedFromLeft(28.f).GetReducedFromRight(28.f); }));
+    page.push_back(place(new IconButton(IRECT(), IconButton::Icon::Next, [this]() {
+                           SelectCorner((mSelectedCorner + 1) % GetParam(vr::kPolyCount)->Int());
+                         }),
+                         [at](const IRECT& b) { return at(0, 5)(b).GetFromRight(24.f); }));
+    page.back()->SetTooltip("Next corner");
+    for (int axis = 0; axis < 2; axis++)
+    {
+      auto half = [at, axis](const IRECT& b) { return at(0, 6)(b).SubRectHorizontal(2, axis).GetReducedFromRight(axis == 0 ? 4.f : 0.f); };
+      page.push_back(place(new ITextControl(IRECT(), axis == 0 ? "X" : "Y", th::Body(), COLOR_TRANSPARENT),
+                           [half](const IRECT& b) { return half(b).GetFromLeft(16.f); }));
+      page.push_back(place(new ValueField(IRECT(), vr::kPolyFirst + axis, true), [half](const IRECT& b) { return half(b).GetReducedFromLeft(18.f); }));
+      mCornerFields[axis] = page.back();
+    }
+    page.push_back(place(new ITextControl(IRECT(), "Double-click: add or remove", th::Label(EAlign::Near).WithSize(11.f), COLOR_TRANSPARENT),
+                         at(0, 7)));
+    page.back()->SetTooltip("On the plan: drag a corner to move it, double-click a wall to add a corner, double-click a corner to remove it");
+    forShapes(kPolygon, from);
+
+    sectionTitle(page, "Air", at(0, 9));
+    labelledField(page, "Temperature", vr::kTemperature, at(0, 10));
+    labelledField(page, "Humidity", vr::kHumidity, at(0, 11));
 
     sectionTitle(page, "Source", at(1, 0));
     labelledField(page, "Across (X)", vr::kSourceX, at(1, 1));

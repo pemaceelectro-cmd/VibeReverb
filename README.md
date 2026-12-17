@@ -15,7 +15,7 @@ It combines:
 
 Milestone **M5 (interface), in progress**: the plug-in builds as VST3, CLAP and a standalone app.
 
-* **Room** tab: a rectangular room on a plan view. You can drag the source, the listener and the walls, and type every value. The tab also sets the source and listener heights, the stereo source width, the listener direction, and the air temperature and humidity.
+* **Room** tab: the room on a plan view, as a shoebox, a free polygon of up to 16 corners, or a church template (basilica with apse, Latin cross, rotunda, with a vault). You can drag the source, the listener, the walls and the polygon's corners, and type every value. Walls hide the reflections they block in an L- or cross-shaped room. The tab also sets the source and listener heights, the stereo source width, the listener direction, and the air temperature and humidity.
 * **Materials** tab: walls, ceiling and floor, each from a library of 22 materials or edited per band (12 absorption coefficients). The tab shows the room's RT60 per band (Eyring or Sabine, with ISO 9613-1 air absorption).
 * **Microphones** tab: 7 stereo arrays (A/B, XY, ORTF, NOS, Blumlein, Decca tree, Mid-Side) with editable spacing, angle and polar pattern, drawn from above with their patterns.
 * **Output formats**: stereo, **5.1 and 7.1** (a surround tree: Decca tree in front, cardioids at the back, a side pair in 7.1, optional LFE) and **binaural** for headphones (spherical head after Brown and Duda, with an optional torso echo and optional pinna echoes). Put the plug-in on a 5.1 or 7.1 track in your host to hear every channel; on a narrower track the output is folded down (ITU-R BS.775) and a warning is shown. In CLAP hosts the 6- and 8-channel ports carry no surround type (an iPlug2 limitation), so prefer the VST3 for surround. The standalone app is stereo.
@@ -28,9 +28,10 @@ Milestone **M5 (interface), in progress**: the plug-in builds as VST3, CLAP and 
 * Every value can be typed with the keyboard: click a number.
 * **Undo/redo** (Ctrl+Z, Ctrl+Y, 50 steps) and **A/B comparison** in the header, with previous/next preset buttons. The A/B slots are saved with the session.
 * **Presets** menu in the header: 7 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral), each in a Neutral, Warm or Bright version. The spaces are based on published measurements (for example Wigmore Hall and the Vienna Musikverein), and their decay is measured on the rendered reverb in the tests. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
-* CPU use at 48 kHz with 16 lines: about 4 % of one core in stereo, 7.7 % in 5.1, 9.7 % in 7.1 and 6 % in binaural.
+* **Visualize** tab: a 3D waterfall of the reverb's impulse response (drag to turn it, wheel to zoom), and the energy decay curve of each band with the measured T30, T20 and EDT next to the target. It is computed in the background, never on the audio thread.
+* CPU use at 48 kHz with 16 lines: about 2.9 % of one core in stereo, 4.4 % in 5.1, 5.8 % in 7.1 and 3.9 % in binaural.
 
-The 3D waterfall and the energy decay curves come in the next milestone. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Release 1.0 (more presets, documentation, installer) is the next milestone. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building
 

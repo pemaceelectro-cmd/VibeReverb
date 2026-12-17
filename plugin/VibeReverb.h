@@ -97,7 +97,22 @@ private:
   static constexpr int kMicsPageIndex = 3;
   std::vector<std::pair<IControl*, int>> mFormatControls;
   int mShownFormat = -1;
+  // Room page: controls shown only for some room shapes (bit 1 << shape).
+  static constexpr int kRoomPageIndex = 0;
+  std::vector<std::pair<IControl*, int>> mShapeControls;
+  int mShownShape = -1;
+  /** Shows the controls of the current output format and room shape (called on idle). */
   void UpdateFormatPanels();
+
+  // Free polygon: the corner shown in the corner editor, and its two fields.
+  int mSelectedCorner = 0;
+  IControl* mCornerFields[2] = { nullptr, nullptr };
+  void SelectCorner(int corner);
+  void SetCorner(int corner, double fx, double fy);
+  void InsertCorner(int afterCorner, double fx, double fy);
+  void DeleteCorner(int corner);
+  void ApplyRoomShape(int shape);
+  std::vector<vr::acoustics::Vec2> PolygonCorners() const; // metres, at Size 1
 
   // Visualize page: the impulse response is rendered on a worker thread once the
   // parameters have been still for kVizQuietS (only while the page is shown).

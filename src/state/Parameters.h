@@ -6,6 +6,7 @@
 #pragma once
 
 #include "dsp/DecayBands.h"
+#include "acoustics/Polygon.h"
 #include "dsp/ParametricEq.h"
 
 namespace iplug { class IPluginBase; }
@@ -98,7 +99,16 @@ enum EParams
   kPinnaSize,         // %
   kPinnaAmount,       // %
 
-  kNumParams
+  // --- Room shapes (M7) ---
+  kRoomShape,         // enum: Shoebox, Polygon, Basilica, Latin cross, Rotunda
+  kNaveWidth,         // m, basilica apse and vault span, cross nave
+  kTranseptWidth,     // m, cross: depth of the transept arms
+  kRotundaSides,      // int, 6 to 16
+  kVaultRise,         // m, crown above the walls (templates)
+  kPolyCount,         // int, 3 to 16 corners of the free polygon
+  kPolyFirst,         // 16 x (X, Y) in % of the width and the length
+
+  kNumParams = kPolyFirst + 2 * acoustics::kMaxPolygonVertices
 };
 
 /** Parameter of a field of an EQ band (wet: Wet EQ, else Dry EQ). */

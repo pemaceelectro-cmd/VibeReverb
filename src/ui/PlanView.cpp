@@ -5,6 +5,7 @@
 #include "IGraphics.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace vr::ui {
@@ -35,7 +36,8 @@ PlanView::PlanView(const IRECT& bounds, const int (&params)[kNumVals], std::func
   for (int v = 0; v < kNumVals; v++)
     SetParamIdx(params[v], v);
   SetTooltip("Drag the source (S) or the listener. Ctrl+drag the listener to turn it, or use the mouse wheel. "
-             "Drag the right or bottom wall to resize the room.");
+             "Drag the right or bottom side of the box to resize the room. Polygon: drag a corner, double-click a wall "
+             "to add a corner, double-click a corner to remove it.");
 }
 
 double PlanView::Val(int v) const { return GetParam(v)->FromNormalized(GetValue(v)); }
@@ -85,6 +87,8 @@ double PlanView::ArraySignature() const
 
 bool PlanView::IsDirty()
 {
+  if (PlanSignature() != mPlanSignature)
+    return true;
   if (ArraySignature() != mArraySignature)
     return true;
   // The information line depends on parameters not linked to this control (height, Size...).
@@ -107,6 +111,66 @@ void PlanView::ComputeMapping()
   mOrigin.y = mArea.T + 8.f;
 }
 
+acoustics::Plan PlanView::CurrentPlan() const
+{
+  if (mShape.plan)
+    return mShape.plan();
+  acoustics::Plan p;
+  const double w = Val(kW), l = Val(kL);
+  p.v[0] = { 0., 0. }; p.v[1] = { w, 0. }; p.v[2] = { w, l }; p.v[3] = { 0., l };
+  p.n = 4;
+  return p;
+}
+
+acoustics::Vec2 PlanView::Shown(double x, double y) const
+{
+  const double w = Val(kW), l = Val(kL);
+  const acoustics::Vec2 q { std::clamp(x, 0., w), std::clamp(y, 0., l) };
+  return mShape.plan ? acoustics::NearestInside(CurrentPlan(), q) : q;
+}
+
+double PlanView::PlanSignature() const
+{
+  const acoustics::Plan p = CurrentPlan();
+  double sig = p.n + (mShape.selectedCorner ? 0.37 * mShape.selectedCorner() : 0.);
+  for (int i = 0; i < p.n; i++)
+    sig += (i + 1) * (p.v[i].x * 1.7 + p.v[i].y * 2.9);
+  return sig;
+}
+
+int PlanView::CornerAt(float x, float y) const
+{
+  if (!mShape.editable || !mShape.editable())
+    return -1;
+  const auto c = mShape.corners ? mShape.corners() : std::vector<acoustics::Vec2> {};
+  for (int i = 0; i < static_cast<int>(c.size()); i++)
+  {
+    const float dx = x - PX(c[i].x), dy = y - PY(c[i].y);
+    if (dx * dx + dy * dy <= 49.f)
+      return i;
+  }
+  return -1;
+}
+
+int PlanView::WallAt(float x, float y, acoustics::Vec2& point) const
+{
+  const auto c = mShape.corners ? mShape.corners() : std::vector<acoustics::Vec2> {};
+  const int n = static_cast<int>(c.size());
+  const acoustics::Vec2 m { MX(x), MY(y) };
+  for (int i = 0; i < n; i++)
+  {
+    const acoustics::Vec2 a = c[i], d = c[(i + 1) % n] - a;
+    const double t = std::clamp((m - a).Dot(d) / std::max(1e-12, d.Dot(d)), 0., 1.);
+    const acoustics::Vec2 c = a + d * t;
+    if ((m - c).Length() * mScale <= kEdgeGrab)
+    {
+      point = c;
+      return i;
+    }
+  }
+  return -1;
+}
+
 PlanView::Target PlanView::HitTest(float x, float y) const
 {
   const double w = Val(kW), l = Val(kL);
@@ -114,10 +178,13 @@ PlanView::Target PlanView::HitTest(float x, float y) const
     const float dx = x - PX(mx), dy = y - PY(my);
     return dx * dx + dy * dy <= r * r;
   };
-  if (isNear(std::clamp(Val(kLisX), 0., w), std::clamp(Val(kLisY), 0., l), kListenerRadius + 5.f))
+  const acoustics::Vec2 lis = Shown(Val(kLisX), Val(kLisY)), src = Shown(Val(kSrcX), Val(kSrcY));
+  if (isNear(lis.x, lis.y, kListenerRadius + 5.f))
     return Target::Listener;
-  if (isNear(std::clamp(Val(kSrcX), 0., w), std::clamp(Val(kSrcY), 0., l), kSourceRadius + 6.f))
+  if (isNear(src.x, src.y, kSourceRadius + 6.f))
     return Target::Source;
+  if (CornerAt(x, y) >= 0)
+    return Target::Corner;
   const float right = PX(w), bottom = PY(l);
   if (std::abs(x - right) <= kEdgeGrab && y >= PY(0.) && y <= bottom)
     return Target::EdgeRight;
@@ -146,8 +213,41 @@ void PlanView::Draw(IGraphics& g)
   for (double gy = step; gy < l - 1e-6; gy += step)
     g.DrawLine(grid, room.L, PY(gy), room.R, PY(gy));
 
-  // Room outline; the hovered edge is highlighted.
-  g.DrawRect(th::kTextSecondary, room, nullptr, 1.5f);
+  // Room outline (the plan of the shape); the box around it when the shape is not a
+  // shoebox; the hovered edge of the box is highlighted.
+  mPlanSignature = PlanSignature();
+  const acoustics::Plan plan = CurrentPlan();
+  const bool boxOnly = plan.n == 4 && std::abs(plan.Area() - w * l) < 1e-6;
+  if (!boxOnly)
+  {
+    g.DrawDottedLine(th::kLine, room.L, room.T, room.R, room.T, nullptr, 1.f, 3.f);
+    g.DrawDottedLine(th::kLine, room.R, room.T, room.R, room.B, nullptr, 1.f, 3.f);
+    g.DrawDottedLine(th::kLine, room.R, room.B, room.L, room.B, nullptr, 1.f, 3.f);
+    g.DrawDottedLine(th::kLine, room.L, room.B, room.L, room.T, nullptr, 1.f, 3.f);
+  }
+  g.PathMoveTo(PX(plan.v[0].x), PY(plan.v[0].y));
+  for (int i = 1; i < plan.n; i++)
+    g.PathLineTo(PX(plan.v[i].x), PY(plan.v[i].y));
+  g.PathClose();
+  g.PathFill(th::kAccentSoft.WithOpacity(0.25f));
+  g.PathMoveTo(PX(plan.v[0].x), PY(plan.v[0].y));
+  for (int i = 1; i < plan.n; i++)
+    g.PathLineTo(PX(plan.v[i].x), PY(plan.v[i].y));
+  g.PathClose();
+  g.PathStroke(th::kTextSecondary, 1.5f);
+  // Corners of a free polygon: small squares, the selected one filled.
+  if (mShape.editable && mShape.editable() && mShape.corners)
+  {
+    const int sel = mShape.selectedCorner ? mShape.selectedCorner() : -1;
+    const auto corners = mShape.corners();
+    for (int i = 0; i < static_cast<int>(corners.size()); i++)
+    {
+      const IRECT r = IRECT(PX(corners[i].x) - 4.f, PY(corners[i].y) - 4.f, PX(corners[i].x) + 4.f, PY(corners[i].y) + 4.f);
+      const bool hot = i == sel || (i == mCorner && (mHover == Target::Corner || mDrag == Target::Corner));
+      g.FillRect(hot ? th::kAccent : th::kPanel, r);
+      g.DrawRect(th::kAccent, r, nullptr, 1.f);
+    }
+  }
   const bool hotRight = mHover == Target::EdgeRight || mDrag == Target::EdgeRight;
   const bool hotBottom = mHover == Target::EdgeBottom || mDrag == Target::EdgeBottom;
   if (hotRight) g.DrawLine(th::kAccent, room.R, room.T, room.R, room.B, nullptr, 3.f);
@@ -166,7 +266,8 @@ void PlanView::Draw(IGraphics& g)
     DrawReflections(g);
 
   // Source: centre marker, plus the left and right sources of a stereo input.
-  const double sx = std::clamp(Val(kSrcX), 0., w), sy = std::clamp(Val(kSrcY), 0., l);
+  const acoustics::Vec2 srcShown = Shown(Val(kSrcX), Val(kSrcY));
+  const double sx = srcShown.x, sy = srcShown.y;
   const double half = 0.5 * Val(kSrcWidth);
   const float scx = PX(sx), scy = PY(sy);
   if (half > 0.)
@@ -184,7 +285,8 @@ void PlanView::Draw(IGraphics& g)
   g.DrawText(th::Value().WithFGColor(th::kAccent), "S", IRECT(scx - 8.f, scy - 8.f, scx + 8.f, scy + 8.f));
 
   // Listener: filled marker, direction arrow and the capsules of the microphone array.
-  const double lxm = std::clamp(Val(kLisX), 0., w), lym = std::clamp(Val(kLisY), 0., l);
+  const acoustics::Vec2 lisShown = Shown(Val(kLisX), Val(kLisY));
+  const double lxm = lisShown.x, lym = lisShown.y;
   const float lx = PX(lxm), ly = PY(lym);
   const float yaw = static_cast<float>(Val(kLisYaw));
   const bool lisActive = mHover == Target::Listener || mDrag == Target::Listener || mDrag == Target::ListenerAngle;
@@ -223,38 +325,22 @@ void PlanView::Draw(IGraphics& g)
 
 void PlanView::DrawReflections(IGraphics& g)
 {
-  const double w = Val(kW), l = Val(kL);
-  const double sx = std::clamp(Val(kSrcX), 0., w), sy = std::clamp(Val(kSrcY), 0., l);
-  const double lx = std::clamp(Val(kLisX), 0., w), ly = std::clamp(Val(kLisY), 0., l);
+  // First-order wall reflections of the plan (the visible ones), then the direct path.
+  const acoustics::Plan plan = CurrentPlan();
+  const acoustics::Vec2 src = Shown(Val(kSrcX), Val(kSrcY)), lis = Shown(Val(kLisX), Val(kLisY));
   const IColor ray = th::kAccent.WithOpacity(0.35f);
-  // Image across each wall, then the point where the path meets the wall.
-  struct Img { double x, y; };
-  const Img images[4] = { { -sx, sy }, { 2. * w - sx, sy }, { sx, -sy }, { sx, 2. * l - sy } };
-  for (int i = 0; i < 4; i++)
+  std::array<acoustics::PlanImage, 1 + 16 + 16 * 15> images;
+  const int n = acoustics::ComputePlanImages(plan, src, lis, images);
+  for (int i = 0; i < n; i++)
   {
-    const Img& im = images[i];
-    double px, py;
-    if (i < 2)
-    {
-      const double wallX = (i == 0) ? 0. : w;
-      const double t = (wallX - im.x) / (lx - im.x);
-      px = wallX;
-      py = im.y + t * (ly - im.y);
-    }
-    else
-    {
-      const double wallY = (i == 2) ? 0. : l;
-      const double t = (wallY - im.y) / (ly - im.y);
-      px = im.x + t * (lx - im.x);
-      py = wallY;
-    }
-    if (!std::isfinite(px) || !std::isfinite(py))
+    if (images[i].walls != 1)
       continue;
-    g.DrawLine(ray, PX(sx), PY(sy), PX(px), PY(py), nullptr, 1.f);
-    g.DrawLine(ray, PX(px), PY(py), PX(lx), PY(ly), nullptr, 1.f);
-    g.FillCircle(ray, PX(px), PY(py), 2.5f);
+    const acoustics::Vec2 p = acoustics::FirstReflectionPoint(plan, images[i], lis);
+    g.DrawLine(ray, PX(src.x), PY(src.y), PX(p.x), PY(p.y), nullptr, 1.f);
+    g.DrawLine(ray, PX(p.x), PY(p.y), PX(lis.x), PY(lis.y), nullptr, 1.f);
+    g.FillCircle(ray, PX(p.x), PY(p.y), 2.5f);
   }
-  g.DrawLine(th::kAccent.WithOpacity(0.5f), PX(sx), PY(sy), PX(lx), PY(ly), nullptr, 1.f); // direct path
+  g.DrawLine(th::kAccent.WithOpacity(0.5f), PX(src.x), PY(src.y), PX(lis.x), PY(lis.y), nullptr, 1.f); // direct path
 }
 
 void PlanView::OnMouseDown(float x, float y, const IMouseMod& mod)
@@ -280,6 +366,16 @@ void PlanView::OnMouseDown(float x, float y, const IMouseMod& mod)
         BeginGesture({ kLisX, kLisY });
       }
       break;
+    case Target::Corner:
+    {
+      mCorner = CornerAt(x, y);
+      const auto corners = mShape.corners();
+      mDragX = corners[mCorner].x;
+      mDragY = corners[mCorner].y;
+      if (mShape.selectCorner)
+        mShape.selectCorner(mCorner);
+      break;
+    }
     case Target::EdgeRight:
       mDragX = Val(kW);
       BeginGesture({ kW });
@@ -296,7 +392,7 @@ void PlanView::OnMouseDown(float x, float y, const IMouseMod& mod)
 
 void PlanView::OnMouseUp(float x, float y, const IMouseMod& mod)
 {
-  if (mDrag != Target::None)
+  if (mDrag != Target::None && mDrag != Target::Corner)
     EndGesture();
   mDrag = Target::None;
   mHover = HitTest(x, y);
@@ -325,11 +421,21 @@ void PlanView::OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod
     case Target::ListenerAngle:
     {
       // Face the mouse: heading measured clockwise from "up".
-      const float lx = PX(std::clamp(Val(kLisX), 0., w)), ly = PY(std::clamp(Val(kLisY), 0., l));
+      const acoustics::Vec2 lis = Shown(Val(kLisX), Val(kLisY));
+      const float lx = PX(lis.x), ly = PY(lis.y);
       const float deg = std::atan2(x - lx, -(y - ly)) * 180.f / kPi;
       SetVal(kLisYaw, std::round(deg));
       break;
     }
+    case Target::Corner:
+      if (mShape.setCorner && mCorner >= 0)
+      {
+        mDragX = std::clamp(mDragX + dX / mScale * gear, 0., w);
+        mDragY = std::clamp(mDragY + dY / mScale * gear, 0., l);
+        mShape.setCorner(mCorner, mDragX / std::max(1e-9, w), mDragY / std::max(1e-9, l));
+        SetDirty(false);
+      }
+      break;
     case Target::EdgeRight:
       mDragX += dX / mScale * gear;
       SetVal(kW, mDragX);
@@ -356,12 +462,37 @@ void PlanView::OnMouseWheel(float x, float y, const IMouseMod& mod, float d)
   EndGesture();
 }
 
+void PlanView::OnMouseDblClick(float x, float y, const IMouseMod& mod)
+{
+  ComputeMapping();
+  if (!mShape.editable || !mShape.editable())
+    return;
+  const double w = Val(kW), l = Val(kL);
+  const int corner = CornerAt(x, y);
+  if (corner >= 0)
+  {
+    if (mShape.deleteCorner && mShape.corners().size() > 3)
+      mShape.deleteCorner(corner);
+  }
+  else
+  {
+    acoustics::Vec2 p;
+    const int wall = WallAt(x, y, p);
+    if (wall >= 0 && mShape.insertCorner && mShape.corners().size() < acoustics::kMaxPolygonVertices)
+      mShape.insertCorner(wall, p.x / std::max(1e-9, w), p.y / std::max(1e-9, l));
+  }
+  SetDirty(false);
+}
+
 void PlanView::OnMouseOver(float x, float y, const IMouseMod& mod)
 {
   const Target h = HitTest(x, y);
-  if (h != mHover)
+  const int corner = h == Target::Corner ? CornerAt(x, y) : -1;
+  if (h != mHover || corner != mCorner)
   {
     mHover = h;
+    if (mDrag == Target::None)
+      mCorner = corner;
     SetDirty(false);
   }
 }

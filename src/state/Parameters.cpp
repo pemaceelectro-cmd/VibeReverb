@@ -158,6 +158,23 @@ void InitParameters(iplug::IPluginBase& plugin)
   plugin.GetParam(kPinnaSize)->InitPercentage("Pinna size", mics.pinnaSize * 100., 50., 150.);
   plugin.GetParam(kPinnaAmount)->InitPercentage("Pinna amount", mics.pinnaAmount * 100.);
 
+  // Room shapes (M7)
+  const acoustics::ShapeSettings shape;
+  plugin.GetParam(kRoomShape)->InitEnum("Room shape", 0, { "Shoebox", "Polygon", "Basilica", "Latin cross", "Rotunda" }, 0, "Room");
+  plugin.GetParam(kNaveWidth)->InitDouble("Nave width", shape.naveWidth, 2., 40., 0.01, "m", 0, "Room");
+  plugin.GetParam(kTranseptWidth)->InitDouble("Transept depth", shape.transeptWidth, 2., 60., 0.01, "m", 0, "Room");
+  plugin.GetParam(kRotundaSides)->InitInt("Rotunda sides", shape.rotundaSides, 6, acoustics::kMaxPolygonVertices, "", 0, "Room");
+  plugin.GetParam(kVaultRise)->InitDouble("Vault rise", shape.vaultRise, 0., 30., 0.01, "m", 0, "Room");
+  plugin.GetParam(kPolyCount)->InitInt("Polygon corners", shape.polygonCount, 3, acoustics::kMaxPolygonVertices, "", 0, "Room");
+  for (int i = 0; i < acoustics::kMaxPolygonVertices; i++)
+  {
+    char name[32];
+    std::snprintf(name, sizeof(name), "Corner %d X", i + 1);
+    plugin.GetParam(kPolyFirst + 2 * i)->InitDouble(name, shape.polygon[2 * i] * 100., 0., 100., 0.1, "%", 0, "Room");
+    std::snprintf(name, sizeof(name), "Corner %d Y", i + 1);
+    plugin.GetParam(kPolyFirst + 2 * i + 1)->InitDouble(name, shape.polygon[2 * i + 1] * 100., 0., 100., 0.1, "%", 0, "Room");
+  }
+
   // --- Equalizers (M4) ---
   plugin.GetParam(kBypass)->InitBool("Bypass", false, "", 0, "", "Off", "On");
   plugin.GetParam(kDirectInWet)->InitBool("Direct in wet", false, "", 0, "Mix", "Off", "On");

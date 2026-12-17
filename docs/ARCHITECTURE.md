@@ -352,14 +352,16 @@ The interface must be **beautiful and readable**. These rules are checked at eve
 * FDN lines are processed in **groups of 4 or 8 with SSE/AVX2**, which needs no special intrinsics library: arrays are laid out as structures of arrays (SoA), and MSVC auto-vectorizes or uses `<immintrin.h>`. The Householder product costs O(N). The attenuation EQ costs 12 biquads × N, the dominant cost (192 biquads per sample at N = 16).
 * **Sample-rate independence.** All times are in seconds and converted on `OnReset()`. Filters are designed with prewarping. Buffers are sized for 192 kHz at maximum size, allocated once in `OnReset()`.
 
-Indicative budget, to be verified by the M7 benchmark (one modern core, 48 kHz, stereo, 64-sample blocks):
+Indicative budget, and what the M7 benchmark measured (engine only, one core of the development PC, 48 kHz, 64-sample blocks, `VibeReverbTests --bench`):
 
-| Setting | Target CPU |
-|---|---|
-| FDN 8, early reflections, 2 EQ bands | < 1 % |
-| FDN 16 (default), stereo array, 6 EQ bands | < 2.5 % |
-| FDN 32, 7.1 output, 12+12 EQ bands | < 8 % |
-| Each doubling of sample rate | ~2× |
+| Setting | Target CPU | Measured (M7) |
+|---|---|---|
+| FDN 8, early reflections, stereo | < 1 % | 2.3 % (not met) |
+| FDN 16 (default), stereo array | < 2.5 % | 2.7 to 2.9 % (not met) |
+| FDN 32, 7.1 output | < 8 % | 7.5 % (met) |
+| Each doubling of sample rate | ~2× | |
+
+The targets were set before the early reflections were per capsule. About half of the time goes to the early reflections (taps and the 7 class filters per capsule), the rest mostly to the FDN. M7 runs the class filters four at a time with SSE and processes only the tap slots, capsules, outputs and head taps in use (stereo 16 lines: 3.8 % → 2.7 %; 7.1: 8.6 % → 5.8 %). Further gains would need AVX2 (not assumed on every machine) or fewer filter sections.
 
 The **Engine tab shows the measured DSP time** per block, so the user can pick an order that fits their machine.
 
@@ -407,6 +409,8 @@ The offline renderer `vibereverb-render.exe` processes a WAV with a preset and w
 | Image-source method | Allen & Berry 1979; Borish 1984 | Published more than 40 years ago |
 | Sabine and Eyring formulas, ISO 9613-1 air absorption | 1900, 1930, 1993 | Scientific formulas and a published standard |
 | Schroeder backward integration (EDC) | Schroeder 1965 | Published long ago |
+| Waterfall (short-time Fourier spectra), T20/T30/EDT fits | Textbook STFT; ISO 3382-1 | A standard display and a published measurement standard |
+| Polygon visibility of image sources, equivalent height under a vault | Borish 1984; own volume/area approximation | Published more than 40 years ago; generic geometry |
 | RBJ biquad cookbook | Bristow-Johnson, 1990s | Freely published formulas |
 | Microphone patterns and arrays (A/B, XY, ORTF, NOS, Blumlein, Decca tree) | Blumlein 1931; ORTF 1960s; Decca 1950s | Recording techniques that are many decades old. Their simulation uses textbook geometry |
 | Diffuse-field coherence of two microphones (sin(kd)/kd; first-order patterns) and its synthesis by a Cholesky mix of decorrelated signals | Cook et al. 1955; textbook linear algebra | Published more than 70 years ago; standard mathematics |
@@ -470,7 +474,7 @@ Each milestone ends with a tagged build, passing tests and a short demo.
 
 Still open: whether the Standalone APP target ships in releases or only in development builds.
 
-### 15.1 Implementation notes (M1 to M6, 2026-12-17)
+### 15.1 Implementation notes (M1 to M7, 2026-12-17)
 
 These choices were made while building M1 and M2. They refine the plan above.
 
@@ -512,6 +516,8 @@ These choices were made while building M1 and M2. They refine the plan above.
 
   The halls are set occupied (audience on the floor), as they are heard in concert. A shoebox has one material per surface class, so six composite materials were added to the library (hall walls with windows and balconies, treated studio walls, a floor with pews, open arcades and chapels, a furnished floor, an audience with aisles). They stand for a whole real surface and were fitted to the published values. Before this change the bass decay was far too long (cathedral 13 s at 125 Hz, church 6.4 s) because no surface absorbed low frequencies, and the hall was 1.9 s instead of about 2 s with the wrong dimensions.
 * **Mock-ups (M5).** A canvas of the 8 tabs at 900×650 is the design review of §9.1b; the UI work after the header waits for its approval.
+* **Room shapes (M7).** A *Room shape* parameter: shoebox, free polygon (3 to 16 corners stored as % of the width and length, so the box handles still resize it), basilica (nave and aisles with a semicircular apse at the front, 5 segments), Latin cross (choir one nave width deep, transept arms to the side walls) and rotunda (6 to 16 sides, an oval when width and length differ). Templates have a vault rise: barrel vault (π/4 × rise × floor area added) or dome (2/3 × rise × floor area), ceiling surface from the half-ellipse arc; the image sources use the equivalent flat ceiling V / floor area. Polygon image sources follow Borish (1984): mirror across each wall and each ordered pair, keep an image when the reflection points fall on the wall segments, and, in a non-convex plan, when no other wall cuts the path; the floor and ceiling mirrors combine exactly because the walls are vertical. The 64 images closest to the listener are kept (a fixed-size heap: no allocation on the audio thread) and each keeps its tap slot by key while things move, so delays glide and new images crossfade. Positions outside the plan are moved just inside. Factory presets reset the shape to a shoebox (the measured spaces). The Room tab has the shape menu, the template sizes and a corner editor; corners are dragged on the plan, added or removed by double-click, and typed in the corner fields. Tests: a rectangular polygon gives the 24 shoebox images, an L-shaped room hides a reflection behind its inner corner, template volumes, rendered T30 within 15 % of the room's RT60, click-free shape changes.
+* **Visualize tab (M7).** The impulse response is rendered by a worker thread with its own engine (48 kHz, pre-delay included, length 1.2 × the longest RT60, at most 12 s) once the parameters have been still for 300 ms, only while the tab is open; a new change cancels a render in progress. Waterfall: 48 Hann-windowed 2048-point spectra, 120 log-spaced columns from 20 Hz to 20 kHz, drawn back to front with hidden lines; drag to turn, wheel to zoom in time. EDC per band: two cascaded RBJ band-passes (Q 4.32), Schroeder integration, T20 (−5 to −25 dB), T30 (−5 to −35 dB) and EDT (0 to −10 dB), with the target slope dotted. The wet signal is analysed before the Wet EQ. Rendering 3.3 s of response takes about 0.12 s.
 * **Surround and binaural (M6).** An `Output format` parameter (Stereo, 5.1, 7.1, Binaural) chooses the array; the Microphones tab shows the matching panel (stereo array, surround tree, or head and pinna). The engine renders up to 8 channels: the FDN has 7 decorrelated outputs (Walsh sign patterns), and only the capsules and late channels in use are processed (CPU at 48 kHz, 16 lines: stereo ≈ 4 %, 5.1 ≈ 7.7 %, 7.1 ≈ 9.7 %, binaural ≈ 5.9 %, with pinna ≈ 6.5 %). The Dry and Wet EQs run once per channel pair with the same settings; the analyzer shows the front pair. The Mix tab shows a peak meter per output channel. Tests: surround routing, 7 decorrelated FDN outputs, binaural ITD (29 samples at 90°, as predicted) and ILD (within 3 dB of the model at 10 kHz), pinna notches (35 dB deep with pinna, none without), BS.775 fold-down and the LFE low-pass. CLAP: iPlug2 declares 6- and 8-channel ports with no port type, so a CLAP host may not recognize them as 5.1/7.1 (VST3 declares 5.1 and 7.1 properly).
 
 ---

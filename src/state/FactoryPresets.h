@@ -85,7 +85,7 @@ inline std::vector<std::pair<int, double>> FactoryPresetValues(int index)
 
   std::vector<std::pair<int, double>> v = {
     { kDecayMode, 2. /* Hybrid */ }, { kRt60Formula, 0. /* Eyring */ },
-    { kDecay, 1. }, { kSize, 1. },
+    { kDecay, 1. }, { kSize, 1. }, { kRoomShape, 0. /* the measured spaces are shoeboxes */ },
     { kRoomWidth, s.w }, { kRoomLength, s.l }, { kRoomHeight, s.h },
     { kTemperature, 20. }, { kHumidity, 50. },
     { kSourceX, s.srcX }, { kSourceY, s.srcY }, { kSourceZ, s.srcZ }, { kSourceWidth, s.srcWidth },
