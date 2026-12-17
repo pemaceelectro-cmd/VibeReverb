@@ -14,6 +14,7 @@
 
 #include "acoustics/Room.h"
 
+#include <algorithm>
 #include <array>
 
 namespace vr::acoustics {
@@ -34,6 +35,16 @@ struct ImageSource
   Vec3 position;
   int order = 0;
   int reflectionClass = 0;
+  int key = 0; // names the surfaces hit; the same image keeps its key when things move
+};
+
+/** Most images per source (and tap slots per source and capsule) for any shape. */
+constexpr int kMaxImages = 64;
+
+struct ImageList
+{
+  std::array<ImageSource, kMaxImages> images {};
+  int count = 0;
 };
 
 /** The 24 image sources of `source` in a w x l x h shoebox. */
@@ -65,7 +76,8 @@ inline std::array<ImageSource, kNumImages> ComputeImageSources(const Vec3& sourc
           if (kClassHits[c][0] == walls && kClassHits[c][1] == ceiling && kClassHits[c][2] == floor)
             cls = c;
 
-        ImageSource& img = images[count++];
+        ImageSource& img = images[count];
+        img.key = count++;
         img.position = { coord(ax, source.x, w), coord(ay, source.y, l), coord(az, source.z, h) };
         img.order = order;
         img.reflectionClass = cls;
@@ -73,6 +85,73 @@ inline std::array<ImageSource, kNumImages> ComputeImageSources(const Vec3& sourc
     }
   }
   return images;
+}
+
+/**
+ * Image sources up to order 2 for any shape: the exact 24 of the shoebox, or the
+ * valid plan images of a polygon combined with the floor and ceiling mirrors,
+ * the kMaxImages closest to the listener (docs/ARCHITECTURE.md, section 4.1).
+ */
+inline ImageList ComputeImages(const RoomGeometry& g, const Vec3& source, const Vec3& listener)
+{
+  ImageList list;
+  if (g.shape == RoomShape::Shoebox)
+  {
+    const auto images = ComputeImageSources(source, g.w, g.l, g.h);
+    for (const auto& img : images)
+      list.images[list.count++] = img;
+    return list;
+  }
+
+  std::array<PlanImage, 1 + 16 + 16 * 15> plan;
+  const int nPlan = ComputePlanImages(g.plan, { source.x, source.y }, { listener.x, listener.y }, plan);
+  // Vertical variants: none, ceiling, floor, ceiling then floor, floor then ceiling.
+  const double h = g.h, z = source.z;
+  const double zs[5] = { z, 2. * h - z, -z, z - 2. * h, z + 2. * h };
+  const int zHits[5][2] = { { 0, 0 }, { 1, 0 }, { 0, 1 }, { 1, 1 }, { 1, 1 } }; // ceiling, floor
+
+  // The kMaxImages closest candidates, kept in a max-heap on the distance (small,
+  // fixed-size storage: this runs on the audio thread).
+  struct Candidate { ImageSource img; double dist; };
+  std::array<Candidate, kMaxImages> heap;
+  int nHeap = 0;
+  auto farther = [](const Candidate& a, const Candidate& b) { return a.dist < b.dist; };
+  for (int i = 0; i < nPlan; i++)
+  {
+    for (int v = 0; v < 5; v++)
+    {
+      const int walls = plan[i].walls, ceiling = zHits[v][0], floor = zHits[v][1];
+      const int order = walls + ceiling + floor;
+      if (order < 1 || order > 2)
+        continue;
+      Candidate c;
+      c.img.position = { plan[i].p.x, plan[i].p.y, zs[v] };
+      c.dist = (c.img.position - listener).Length();
+      if (nHeap == kMaxImages && c.dist >= heap[0].dist)
+        continue;
+      int cls = 0;
+      for (int k = 0; k < kNumReflectionClasses; k++)
+        if (kClassHits[k][0] == walls && kClassHits[k][1] == ceiling && kClassHits[k][2] == floor)
+          cls = k;
+      c.img.order = order;
+      c.img.reflectionClass = cls;
+      c.img.key = plan[i].key * 5 + v;
+      if (nHeap == kMaxImages)
+      {
+        std::pop_heap(heap.begin(), heap.begin() + nHeap, farther);
+        heap[nHeap - 1] = c;
+      }
+      else
+      {
+        heap[nHeap++] = c;
+      }
+      std::push_heap(heap.begin(), heap.begin() + nHeap, farther);
+    }
+  }
+  std::sort_heap(heap.begin(), heap.begin() + nHeap, farther);
+  for (int i = 0; i < nHeap; i++)
+    list.images[list.count++] = heap[i].img;
+  return list;
 }
 
 } // namespace vr::acoustics

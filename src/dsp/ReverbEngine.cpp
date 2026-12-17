@@ -474,13 +474,22 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
 
   // --- Capsules and late channels in use (the current array, plus any still fading out) ---
   constexpr float kQuiet = 1e-7f;
-  int nCap = mEarly.LiveCapsules(), nLate = 2;
+  int nCap = mEarly.LiveCapsules(), nLate = 2, nOut = 2;
+  bool shadow = false; // head-shadow low-pass in use (binaural, or its state still decaying)
+  for (int o = 0; o < spatial::kNumOutputs; o++)
+    shadow = shadow || std::abs(mShadowWet[o]) > kQuiet || std::abs(mShadowDry[o]) > kQuiet;
   for (int a = 0; a < kMaxCapsules; a++)
   {
     for (int o = 0; o < spatial::kNumOutputs; o++)
-      if (std::abs(mMix[o][a]) > kQuiet || std::abs(mMixLp[o][a]) > kQuiet || std::abs(mSmoothed.mix[o][a]) > kQuiet
-          || std::abs(mSmoothed.mixLp[o][a]) > kQuiet)
+    {
+      const bool lp = std::abs(mMixLp[o][a]) > kQuiet || std::abs(mSmoothed.mixLp[o][a]) > kQuiet;
+      if (std::abs(mMix[o][a]) > kQuiet || std::abs(mSmoothed.mix[o][a]) > kQuiet || lp)
+      {
         nCap = std::max(nCap, a + 1);
+        nOut = std::max(nOut, o + 1);
+      }
+      shadow = shadow || lp;
+    }
     for (int j = 0; j < kMaxCapsules; j++)
       if (std::abs(mLateLow[a][j]) > kQuiet || std::abs(mLateHigh[a][j]) > kQuiet || std::abs(mSmoothed.lateLow[a][j]) > kQuiet
           || std::abs(mSmoothed.lateHigh[a][j]) > kQuiet)
@@ -594,21 +603,24 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
         mLateHigh[a][j] += highStep[a][j];
         v += mLateLow[a][j] * lo[j] + mLateHigh[a][j] * hi[j];
       }
-      for (int o = 0; o < spatial::kNumOutputs; o++)
+      for (int o = 0; o < nOut; o++)
       {
         mMix[o][a] += mixStep[o][a];
-        mMixLp[o][a] += lpStep[o][a];
         out[o] += mMix[o][a] * v;
-        outLp[o] += mMixLp[o][a] * v;
         if (withDry)
-        {
           dry[o] += mMix[o][a] * directCap[a][i];
-          dryLp[o] += mMixLp[o][a] * directCap[a][i];
-        }
       }
+      if (shadow)
+        for (int o = 0; o < nOut; o++)
+        {
+          mMixLp[o][a] += lpStep[o][a];
+          outLp[o] += mMixLp[o][a] * v;
+          if (withDry)
+            dryLp[o] += mMixLp[o][a] * directCap[a][i];
+        }
     }
     // Head-shadow low-pass (binaural): zero input and state in the other formats.
-    for (int o = 0; o < spatial::kNumOutputs; o++)
+    for (int o = 0; o < (shadow ? nOut : 0); o++)
     {
       mShadowWet[o] += mShadowCoef * (outLp[o] - mShadowWet[o]);
       out[o] += mShadowWet[o];

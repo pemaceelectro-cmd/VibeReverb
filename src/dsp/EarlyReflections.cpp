@@ -1,6 +1,8 @@
 // VibeReverb - early reflections and direct sound (see EarlyReflections.h).
 #include "dsp/EarlyReflections.h"
 
+#include <xmmintrin.h>
+
 #include "acoustics/AirAbsorption.h"
 
 #include <algorithm>
@@ -45,6 +47,9 @@ void EarlyReflections::Prepare(double sampleRate, double maxDelayS)
   const double rampSamples = std::max(16., kRampS * mFs);
   mRampStep = static_cast<float>(1. / rampSamples);
   mGlideMax = static_cast<float>(0.125 * rampSamples); // glides change the pitch by at most 12.5 %
+  for (auto& keys : mSlotKey)
+    keys.fill(-1);
+  mSlotsInUse = { acoustics::kMaxImages, acoustics::kMaxImages };
   Clear();
 }
 
@@ -54,10 +59,8 @@ void EarlyReflections::Clear()
     line.Clear();
   for (auto& line : mDirectLines)
     line.Clear();
-  for (auto& cls : mFilters)
-    for (auto& cap : cls)
-      for (auto& bq : cap)
-        bq.Clear();
+  for (int chain = 0; chain < kChains; chain++)
+    ClearChain(chain);
   for (auto& set : mDirectFilters)
     for (auto& cap : set)
       for (auto& bq : cap)
@@ -72,6 +75,39 @@ void EarlyReflections::SetDirectDesign(int set, const BandArray& targetDb, const
       cap[k].SetCoeffs(d.sections[k]);
   mDirectGain[set] = static_cast<float>(std::pow(10., d.gainDb / 20.));
   mDirectDb[set] = targetDb;
+}
+
+void EarlyReflections::AssignSlots(int source, const acoustics::ImageList& list, int* slotOf)
+{
+  auto& keys = mSlotKey[source];
+  bool taken[acoustics::kMaxImages] = {};
+  // Images already in a slot keep it.
+  for (int i = 0; i < list.count; i++)
+  {
+    slotOf[i] = -1;
+    for (int slot = 0; slot < acoustics::kMaxImages; slot++)
+      if (!taken[slot] && keys[slot] == list.images[i].key)
+      {
+        slotOf[i] = slot;
+        taken[slot] = true;
+        break;
+      }
+  }
+  // New images take the free slots (their taps crossfade from the old image).
+  int next = 0;
+  for (int i = 0; i < list.count; i++)
+  {
+    if (slotOf[i] >= 0)
+      continue;
+    while (taken[next])
+      next++;
+    slotOf[i] = next;
+    taken[next] = true;
+  }
+  for (int slot = 0; slot < acoustics::kMaxImages; slot++)
+    keys[slot] = -1;
+  for (int i = 0; i < list.count; i++)
+    keys[slotOf[i]] = list.images[i].key;
 }
 
 EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray& freqs, bool stereoSource,
@@ -139,7 +175,7 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
   // Direct sound and image taps.
   double classDist[kNumReflectionClasses] = {};
   int classCount[kNumReflectionClasses] = {};
-  double order2Times[kNumSources * 18] = {};
+  double order2Times[kNumSources * acoustics::kMaxImages] = {};
   int n2 = 0;
   double directDistSum = 0.;
   int directCount = 0;
@@ -160,17 +196,41 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
       }
     }
 
-    const auto images = ComputeImageSources(sources[s], g.w, g.l, g.h);
-    for (int i = 0; i < kNumImages; i++)
+    const ImageList list = ComputeImages(g, sources[s], g.listener);
+    int slotOf[acoustics::kMaxImages];
+    AssignSlots(s, list, slotOf);
+    bool slotUsed[acoustics::kMaxImages] = {};
+    int highest = 0;
+    for (int i = 0; i < list.count; i++)
     {
-      const ImageSource& img = images[i];
+      slotUsed[slotOf[i]] = true;
+      highest = std::max(highest, slotOf[i] + 1);
+    }
+    // Slots above the current images may still be fading out: keep them until a reset.
+    mSlotsInUse[s] = snap ? highest : std::max(mSlotsInUse[s], highest);
+    // Slots without an image fade out where they are.
+    for (int slot = 0; slot < acoustics::kMaxImages; slot++)
+      if (!slotUsed[slot])
+        for (int k = 0; k < kMaxCapsules; k++)
+        {
+          Tap& tap = mTaps[s][slot * kMaxCapsules + k];
+          tap.nextGain = 0.f;
+          if (snap)
+          {
+            tap.gain = tap.targetGain = 0.f;
+            tap.progress = 1.f;
+          }
+        }
+    for (int i = 0; i < list.count; i++)
+    {
+      const ImageSource& img = list.images[i];
       for (int k = 0; k < kMaxCapsules; k++)
       {
         const Vec3 toImage = img.position - caps[k].position;
         const double dist = std::max(0.05, toImage.Length());
         const Vec3 dir = toImage * (1. / dist);
         const bool live = used && k < nCaps;
-        Tap& tap = mTaps[s][i * kMaxCapsules + k];
+        Tap& tap = mTaps[s][slotOf[i] * kMaxCapsules + k];
         tap.cls = img.reflectionClass;
         tap.capsule = k;
         setTap(tap, caps[k].PathFrom(dist, dir), live ? info.commonGain * caps[k].GainFor(dir) / dist : 0., 1.f);
@@ -180,13 +240,15 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
           classCount[img.reflectionClass]++;
         }
       }
-      if (img.order == 2 && used)
+      if (img.order == 2 && used && n2 < kNumSources * acoustics::kMaxImages)
         order2Times[n2++] = (img.position - g.listener).Length() / c;
     }
   }
   // Binaural extras: torso and pinna echoes of the direct sound and first-order images.
   {
     const bool binaural = mArray.format == spatial::OutputFormat::Binaural;
+    // Head taps fade out over kRampS after leaving binaural (a ramp may wait for the previous one).
+    mHeadChunks = binaural ? -1 : (snap ? 0 : static_cast<int>(4. * kRampS * mFs / kMaxChunk) + 2);
     const Vec3 front = HeadingVector(g.yawDeg);
     const Vec3 right = HeadingVector(g.yawDeg + 90.);
     const double radius = std::clamp(mics.headRadiusM, 0.05, 0.15);
@@ -196,10 +258,11 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
     const double torso = mics.torsoEcho ? kShoulderReflection : 0.;
     for (int s = 0; s < kNumSources; s++)
     {
-      const auto images = ComputeImageSources(sources[s], g.w, g.l, g.h);
-      // Head source 0: the direct sound; 1..6: the first-order images.
+      const ImageList list = ComputeImages(g, sources[s], g.listener);
+      const auto& images = list.images;
+      // Head source 0: the direct sound; 1..6: the first six first-order images.
       int imageOf[kHeadSources] = { -1, -1, -1, -1, -1, -1, -1 };
-      for (int i = 0, h = 1; i < kNumImages && h < kHeadSources; i++)
+      for (int i = 0, h = 1; i < list.count && h < kHeadSources; i++)
         if (images[i].order == 1)
           imageOf[h++] = i;
       for (int h = 0; h < kHeadSources; h++)
@@ -269,9 +332,8 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
       targetDb[b] = db;
     }
     mDesigns[cls] = ReflectionEqDesigner::Design(freqs, targetDb, mFs);
-    for (auto& cap : mFilters[cls])
-      for (int k = 0; k < kReflSections; k++)
-        cap[k].SetCoeffs(mDesigns[cls].sections[k]);
+    for (int k = 0; k < kMaxCapsules; k++)
+      SetChainCoeffs(k * kNumReflectionClasses + cls, mDesigns[cls]);
     mClassGain[cls] = static_cast<float>(std::pow(10., mDesigns[cls].gainDb / 20.));
   }
 
@@ -307,6 +369,80 @@ inline float ReadAt(const DelayLine& line, float age)
 }
 
 } // namespace
+
+void EarlyReflections::SetChainCoeffs(int chain, const ReflectionEqDesign& design)
+{
+  FilterGroup& g = mBank[chain / 4];
+  const int lane = chain % 4;
+  for (int k = 0; k < kReflSections; k++)
+  {
+    const BiquadCoeffs& c = design.sections[k];
+    g.b0[k][lane] = static_cast<float>(c.b0);
+    g.b1[k][lane] = static_cast<float>(c.b1);
+    g.b2[k][lane] = static_cast<float>(c.b2);
+    g.a1[k][lane] = static_cast<float>(c.a1);
+    g.a2[k][lane] = static_cast<float>(c.a2);
+  }
+}
+
+void EarlyReflections::ClearChain(int chain)
+{
+  FilterGroup& g = mBank[chain / 4];
+  for (int k = 0; k < kReflSections; k++)
+    g.z1[k][chain % 4] = g.z2[k][chain % 4] = 0.f;
+}
+
+void EarlyReflections::ProcessClassFilters(float* const* early, int nCaps, int n)
+{
+  // Transposed direct form II, four chains per group; unused lanes read zeros.
+  static const float kZeros[kMaxChunk] = {};
+  const int nChains = nCaps * kNumReflectionClasses;
+  for (int gi = 0; gi * 4 < nChains; gi++)
+  {
+    FilterGroup& g = mBank[gi];
+    const float* in[4];
+    float gain[4];
+    int cap[4];
+    for (int lane = 0; lane < 4; lane++)
+    {
+      const int chain = gi * 4 + lane;
+      const bool used = chain < nChains;
+      const int k = used ? chain / kNumReflectionClasses : 0, cls = used ? chain % kNumReflectionClasses : 0;
+      in[lane] = used ? mBus[cls][k] : kZeros;
+      gain[lane] = used ? mClassGain[cls] : 0.f;
+      cap[lane] = k;
+    }
+    __m128 b0[kReflSections], b1[kReflSections], b2[kReflSections], a1[kReflSections], a2[kReflSections];
+    __m128 z1[kReflSections], z2[kReflSections];
+    for (int k = 0; k < kReflSections; k++)
+    {
+      b0[k] = _mm_load_ps(g.b0[k]); b1[k] = _mm_load_ps(g.b1[k]); b2[k] = _mm_load_ps(g.b2[k]);
+      a1[k] = _mm_load_ps(g.a1[k]); a2[k] = _mm_load_ps(g.a2[k]);
+      z1[k] = _mm_load_ps(g.z1[k]); z2[k] = _mm_load_ps(g.z2[k]);
+    }
+    const __m128 vGain = _mm_loadu_ps(gain);
+    alignas(16) float y[4];
+    for (int i = 0; i < n; i++)
+    {
+      __m128 v = _mm_set_ps(in[3][i], in[2][i], in[1][i], in[0][i]);
+      for (int k = 0; k < kReflSections; k++)
+      {
+        const __m128 out = _mm_add_ps(_mm_mul_ps(b0[k], v), z1[k]);
+        z1[k] = _mm_add_ps(_mm_sub_ps(_mm_mul_ps(b1[k], v), _mm_mul_ps(a1[k], out)), z2[k]);
+        z2[k] = _mm_sub_ps(_mm_mul_ps(b2[k], v), _mm_mul_ps(a2[k], out));
+        v = out;
+      }
+      _mm_store_ps(y, _mm_mul_ps(v, vGain));
+      for (int lane = 0; lane < 4; lane++)
+        early[cap[lane]][i] += y[lane]; // unused lanes add 0 to capsule 0
+    }
+    for (int k = 0; k < kReflSections; k++)
+    {
+      _mm_store_ps(g.z1[k], z1[k]);
+      _mm_store_ps(g.z2[k], z2[k]);
+    }
+  }
+}
 
 void EarlyReflections::RenderTap(DelayLine& line, Tap& tap, float* bus, int n)
 {
@@ -390,10 +526,17 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
       const float xd = mStereo ? (s == 0 ? rawL[i] : rawR[i]) : (s == 0 ? 0.5f * (rawL[i] + rawR[i]) : 0.f);
       directLine.Write(xd);
     }
-    for (Tap& tap : mTaps[s])
-      RenderTap(line, tap, mBus[tap.cls][tap.capsule], n);
+    // Image taps: the slots in use, the capsules still sounding.
+    for (int slot = 0; slot < mSlotsInUse[s]; slot++)
+      for (int k = 0; k < nCaps; k++)
+      {
+        Tap& tap = mTaps[s][slot * kMaxCapsules + k];
+        RenderTap(line, tap, mBus[tap.cls][tap.capsule], n);
+      }
     for (Tap& tap : mHeadTaps[s])
     {
+      if (mHeadChunks == 0)
+        break; // not binaural, and faded out
       if (tap.cls >= 0)
       {
         RenderTap(line, tap, mBus[tap.cls][tap.capsule], n);
@@ -426,23 +569,7 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
   }
 
   // Class filters, then the sum per capsule.
-  for (int cls = 0; cls < kNumReflectionClasses; cls++)
-  {
-    for (int k = 0; k < nCaps; k++)
-    {
-      float* bus = mBus[cls][k];
-      float* out = early[k];
-      auto& chain = mFilters[cls][k];
-      const float g = mClassGain[cls];
-      for (int i = 0; i < n; i++)
-      {
-        float v = bus[i];
-        for (auto& bq : chain)
-          v = bq.Process(v);
-        out[i] += g * v;
-      }
-    }
-  }
+  ProcessClassFilters(early, nCaps, n);
 
   // Air absorption of the direct path (crossfading to a new design when it changed).
   if (mDirectFade >= 1.f && mDirectPending != mDirectDb[mDirectActive])
@@ -489,7 +616,12 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
   if (mDirectFade < 1.f)
     mDirectFade = std::min(1.f, mDirectFade + n * mRampStep);
 
+  if (mHeadChunks > 0)
+    mHeadChunks--;
+
   // Capsules of a previous, larger array have faded out: stop processing them.
+  if (mLiveCapsules <= mArray.count)
+    return;
   bool extraBusy = false;
   auto busy = [&](const Tap& tap) {
     return tap.capsule >= mArray.count && (tap.gain != 0.f || tap.targetGain != 0.f || tap.nextGain != 0.f);
@@ -504,9 +636,8 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
   {
     for (int k = mArray.count; k < mLiveCapsules; k++)
     {
-      for (auto& cls : mFilters)
-        for (auto& bq : cls[k])
-          bq.Clear();
+      for (int cls = 0; cls < kNumReflectionClasses; cls++)
+        ClearChain(k * kNumReflectionClasses + cls);
       for (auto& set : mDirectFilters)
         for (auto& bq : set[k])
           bq.Clear();

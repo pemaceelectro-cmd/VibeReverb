@@ -1,7 +1,8 @@
 // VibeReverb - early reflections of a shoebox room (docs/ARCHITECTURE.md, section 4.4).
 //
 // Each source (left and right of a stereo input, or one centre source for a
-// mono input) has 24 image sources (orders 1 and 2). Every image reaches every
+// mono input) has its image sources of orders 1 and 2: 24 in a shoebox, up to
+// 64 (the closest valid ones) in a polygonal room (acoustics/Polygon.h). Every image reaches every
 // microphone capsule of the array (spatial/MicArray.h) as one tap of a multi-tap delay:
 //     delay = distance / c,   gain = (1 / distance) x capsule pattern at the arrival angle
 // Taps of the same reflection class (W, C, F, WW, WC, WF, CF) are summed into one
@@ -83,7 +84,7 @@ public:
   const MicArray& GetArray() const { return mArray; }
 
   static constexpr int kMaxChunk = 64;
-  static constexpr int kTapsPerSource = acoustics::kNumImages * kMaxCapsules;
+  static constexpr int kTapsPerSource = acoustics::kMaxImages * kMaxCapsules;
   // Binaural extras: for the direct sound and the 6 first-order images, per ear:
   // one torso echo and 5 pinna echoes in both parts of the ear.
   static constexpr int kHeadSources = 7;
@@ -125,6 +126,12 @@ private:
   std::array<std::array<Tap, kHeadTaps>, kNumSources> mHeadTaps {};
   bool mStereo = true;
   MicArray mArray;
+  // Image key held by each tap slot (-1: free), so that an image keeps its slot
+  // (and its delay glides) while the room or the positions move.
+  std::array<std::array<int, acoustics::kMaxImages>, kNumSources> mSlotKey {};
+  std::array<int, kNumSources> mSlotsInUse { 0, 0 };  // slots that may sound (the others are silent)
+  int mHeadChunks = 0;                                // chunks to keep rendering head taps after leaving binaural
+  void AssignSlots(int source, const acoustics::ImageList& list, int* slotOf);
   int mLiveCapsules = 2; // capsules with taps still sounding (old and new array during a change)
 
   // Air absorption of the direct path, one cascade per capsule.
@@ -145,8 +152,20 @@ private:
   float mGlideMax = 36.f;        // samples: larger delay changes crossfade
 
   std::array<ReflectionEqDesign, acoustics::kNumReflectionClasses> mDesigns {};
-  // Class filters: one cascade per class and capsule.
-  std::array<std::array<std::array<Biquad, kReflSections>, kMaxCapsules>, acoustics::kNumReflectionClasses> mFilters {};
+  // Class filters: one cascade per class and capsule ("chain" k * classes + class),
+  // run four chains at a time with SSE (the chains are independent, so the
+  // recursion of one does not wait for another).
+  static constexpr int kChains = acoustics::kNumReflectionClasses * kMaxCapsules;
+  static constexpr int kGroups = (kChains + 3) / 4;
+  struct alignas(16) FilterGroup
+  {
+    float b0[kReflSections][4], b1[kReflSections][4], b2[kReflSections][4], a1[kReflSections][4], a2[kReflSections][4];
+    float z1[kReflSections][4], z2[kReflSections][4];
+  };
+  std::array<FilterGroup, kGroups> mBank {};
+  void SetChainCoeffs(int chain, const ReflectionEqDesign& design);
+  void ClearChain(int chain);
+  void ProcessClassFilters(float* const* early, int nCaps, int n);
   std::array<float, acoustics::kNumReflectionClasses> mClassGain {};
 
   // Class buses (one chunk).

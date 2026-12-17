@@ -1,5 +1,7 @@
-// VibeReverb - shoebox room model: geometry, positions, materials and the
+// VibeReverb - room model: geometry, positions, materials and the
 // reverberation time per band (docs/ARCHITECTURE.md, sections 4.1 to 4.3).
+// The room is a shoebox, a free polygon or a church template (Polygon.h),
+// always inside the width x length box.
 //
 // Pure functions, no allocation: used by the audio engine and by the UI (to show
 // the computed RT60 and the room figures).
@@ -7,6 +9,7 @@
 
 #include "acoustics/AirAbsorption.h"
 #include "acoustics/Materials.h"
+#include "acoustics/Polygon.h"
 #include "acoustics/Vec3.h"
 #include "dsp/DecayBands.h"
 
@@ -35,6 +38,7 @@ struct RoomSettings
   double length = 30.;  // y
   double height = 12.;  // z
   double scale = 1.;    // "Size": scales the room and the positions together
+  ShapeSettings shape;  // plan shape (shoebox by default) and vault
 
   Vec3 source { 10., 6., 1.6 };
   double sourceWidth = 2.; // distance between the left and right sources (stereo input)
@@ -56,15 +60,20 @@ struct RoomSettings
 /** The room after scaling, with the positions kept inside it. */
 struct RoomGeometry
 {
-  double w = 1., l = 1., h = 1.;
+  double w = 1., l = 1.; // bounding box of the plan
+  double h = 1.;         // ceiling height of the image sources (the equivalent height under a vault)
+  double wallHeight = 1.;
+  RoomShape shape = RoomShape::Shoebox;
+  Plan plan;
   Vec3 sourceL, sourceR, sourceCentre; // stereo sources and their centre
   Vec3 listener;
   double yawDeg = 0.;
+  double volume = 1., wallArea = 1., ceilingArea = 1., floorArea = 1.;
 
-  double Volume() const { return w * l * h; }
-  double WallArea() const { return 2. * (w + l) * h; }
-  double CeilingArea() const { return w * l; }
-  double FloorArea() const { return w * l; }
+  double Volume() const { return volume; }
+  double WallArea() const { return wallArea; }
+  double CeilingArea() const { return ceilingArea; }
+  double FloorArea() const { return floorArea; }
   double TotalArea() const { return WallArea() + CeilingArea() + FloorArea(); }
   /** Mean free path 4V/S (Kosten), in metres. */
   double MeanFreePath() const { return 4. * Volume() / TotalArea(); }
@@ -86,14 +95,55 @@ inline RoomGeometry MakeGeometry(const RoomSettings& s)
   const double k = std::clamp(s.scale, 0.1, 10.);
   g.w = std::max(kMinRoomDim, s.width) * k;
   g.l = std::max(kMinRoomDim, s.length) * k;
-  g.h = std::max(kMinRoomHeight, s.height) * k;
-  const Vec3 centre = ClampInside(s.source * k, g.w, g.l, g.h);
+  g.h = g.wallHeight = std::max(kMinRoomHeight, s.height) * k;
+  g.shape = s.shape.shape;
+  g.plan = MakePlan(s.shape, g.w, g.l, k);
+  if (g.shape == RoomShape::Shoebox)
+  {
+    g.volume = g.w * g.l * g.h;
+    g.wallArea = 2. * (g.w + g.l) * g.h;
+    g.ceilingArea = g.floorArea = g.w * g.l;
+  }
+  else
+  {
+    const double area = std::max(1., g.plan.Area());
+    g.floorArea = area;
+    g.wallArea = g.plan.Perimeter() * g.wallHeight;
+    g.volume = area * g.wallHeight;
+    g.ceilingArea = area;
+    const bool vaulted = g.shape != RoomShape::Polygon;
+    const double rise = vaulted ? std::clamp(s.shape.vaultRise, 0., 40.) * k : 0.;
+    if (rise > 0.)
+    {
+      // Barrel vault (half-ellipse section) over the nave span, or a dome over a rotunda:
+      // added volume per floor area pi/4 x rise (barrel) or 2/3 x rise (half spheroid);
+      // ceiling area: the arch length over its span (Ramanujan's ellipse perimeter).
+      const bool dome = g.shape == RoomShape::Rotunda;
+      const double span = dome ? std::min(g.w, g.l) : std::clamp(s.shape.naveWidth * k, 1., g.w);
+      const double a = 0.5 * span, b = rise;
+      const double halfPerimeter = 0.5 * 3.14159265358979323846 * (3. * (a + b) - std::sqrt((3. * a + b) * (a + 3. * b)));
+      g.volume += area * rise * (dome ? 2. / 3. : 3.14159265358979323846 / 4.);
+      g.ceilingArea = area * halfPerimeter / span;
+    }
+    g.h = g.volume / area; // equivalent flat ceiling for the image sources
+  }
+  auto place = [&g](const Vec3& p) {
+    Vec3 q = ClampInside(p, g.w, g.l, g.h);
+    if (g.shape != RoomShape::Shoebox)
+    {
+      const Vec2 in = NearestInside(g.plan, { q.x, q.y });
+      q.x = in.x;
+      q.y = in.y;
+    }
+    return q;
+  };
+  const Vec3 centre = place(s.source * k);
   // The stereo sources sit left and right of the centre, across the room width.
   const double half = 0.5 * std::max(0., s.sourceWidth) * k;
   g.sourceCentre = centre;
-  g.sourceL = ClampInside(centre + Vec3 { -half, 0., 0. }, g.w, g.l, g.h);
-  g.sourceR = ClampInside(centre + Vec3 { half, 0., 0. }, g.w, g.l, g.h);
-  g.listener = ClampInside(s.listener * k, g.w, g.l, g.h);
+  g.sourceL = place(centre + Vec3 { -half, 0., 0. });
+  g.sourceR = place(centre + Vec3 { half, 0., 0. });
+  g.listener = place(s.listener * k);
   g.yawDeg = s.listenerYawDeg;
   return g;
 }

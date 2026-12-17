@@ -941,6 +941,65 @@ static void RunBenchmark()
     const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
     std::printf("  %-16s %6.2f %% of one core (with the direct sound)\n", kFormats[f], 100. * seconds / 10.);
   }
+  // Room shapes at 16 lines, stereo (polygons have up to 64 images per source instead of 24).
+  static const char* kShapes[] = { "shoebox", "polygon (6)", "basilica", "Latin cross", "rotunda (16)" };
+  for (int sh = 0; sh < 5; sh++)
+  {
+    ReverbEngine engine;
+    ReverbSettings s;
+    s.room.shape.shape = static_cast<vr::acoustics::RoomShape>(sh);
+    s.room.shape.rotundaSides = 16;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const auto t0 = std::chrono::high_resolution_clock::now();
+    for (int pos = 0; pos < total; pos += block)
+    {
+      for (int i = 0; i < block; i++) { inL[i] = 0.1f * noise(rng); inR[i] = 0.1f * noise(rng); }
+      engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
+    std::printf("  %-16s %6.2f %% of one core\n", kShapes[sh], 100. * seconds / 10.);
+  }
+  // Parts at 16 lines (stereo, ORTF): early reflections and direct sound, late reverb.
+  for (int part = 0; part < 2; part++)
+  {
+    ReverbEngine engine;
+    ReverbSettings s;
+    engine.SetSettings(s);
+    engine.SetPartsEnabled(part == 0, part == 1);
+    engine.Prepare(fs);
+    const auto t0 = std::chrono::high_resolution_clock::now();
+    for (int pos = 0; pos < total; pos += block)
+    {
+      for (int i = 0; i < block; i++) { inL[i] = 0.1f * noise(rng); inR[i] = 0.1f * noise(rng); }
+      engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
+    std::printf("  %-16s %6.2f %% of one core\n", part == 0 ? "early only" : "late only", 100. * seconds / 10.);
+  }
+  // Section 11 targets.
+  struct Target { const char* name; int order; int format; double limit; };
+  for (const Target& t : { Target { "FDN 8, stereo", 8, 0, 1. }, Target { "FDN 16, stereo", 16, 0, 2.5 }, Target { "FDN 32, 7.1", 32, 2, 8. } })
+  {
+    ReverbEngine engine;
+    ReverbSettings s;
+    s.order = t.order;
+    s.mics.format = static_cast<vr::spatial::OutputFormat>(t.format);
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    std::vector<std::vector<float>> wet(vr::spatial::kNumOutputs, std::vector<float>(block)), dry = wet;
+    float* w[vr::spatial::kNumOutputs];
+    float* d[vr::spatial::kNumOutputs];
+    for (int o = 0; o < vr::spatial::kNumOutputs; o++) { w[o] = wet[o].data(); d[o] = dry[o].data(); }
+    const auto t0 = std::chrono::high_resolution_clock::now();
+    for (int pos = 0; pos < total; pos += block)
+    {
+      for (int i = 0; i < block; i++) { inL[i] = 0.1f * noise(rng); inR[i] = 0.1f * noise(rng); }
+      engine.Process(inL.data(), inR.data(), w, d, block);
+    }
+    const double pct = 100. * std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count() / 10.;
+    std::printf("  target %-14s %6.2f %% (target < %.1f %%): %s\n", t.name, pct, t.limit, pct < t.limit ? "met" : "NOT met");
+  }
 }
 
 
@@ -1399,4 +1458,143 @@ TEST_CASE("Analysis: the offline render matches the engine's decay targets")
   int polls = 0;
   const auto cancelled = RenderImpulse(s, fs, 5., [&polls]() { return ++polls > 3; });
   CHECK(cancelled.empty());
+}
+
+// ---------------------------------------------------------------------------
+// M7: room shapes
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Shapes: a rectangular polygon gives the shoebox images")
+{
+  using namespace vr::acoustics;
+  RoomSettings room;
+  room.width = 12.; room.length = 18.; room.height = 6.;
+  room.source = { 4., 5., 1.5 };
+  room.listener = { 7., 12., 1.2 };
+  const RoomGeometry box = MakeGeometry(room);
+  room.shape.shape = RoomShape::Polygon;
+  room.shape.polygonCount = 4;
+  const double rect[8] = { 0., 0., 1., 0., 1., 1., 0., 1. };
+  for (int i = 0; i < 8; i++)
+    room.shape.polygon[i] = rect[i];
+  const RoomGeometry poly = MakeGeometry(room);
+  CHECK(std::abs(poly.Volume() - box.Volume()) < 1e-6 && std::abs(poly.TotalArea() - box.TotalArea()) < 1e-6);
+  const ImageList a = ComputeImages(box, box.sourceCentre, box.listener);
+  const ImageList b = ComputeImages(poly, poly.sourceCentre, poly.listener);
+  CHECK_MSG(a.count == 24 && b.count == 24, "shoebox %d images, polygon %d", a.count, b.count);
+  int matched = 0;
+  for (int i = 0; i < a.count; i++)
+    for (int j = 0; j < b.count; j++)
+      if ((a.images[i].position - b.images[j].position).Length() < 1e-6 && a.images[i].reflectionClass == b.images[j].reflectionClass)
+      {
+        matched++;
+        break;
+      }
+  CHECK_MSG(matched == 24, "%d of 24 images match", matched);
+}
+
+TEST_CASE("Shapes: walls hide reflections in a non-convex room")
+{
+  using namespace vr::acoustics;
+  // An L-shaped room: the source in one arm, the listener in the other.
+  RoomSettings room;
+  room.width = 10.; room.length = 10.; room.height = 4.;
+  room.shape.shape = RoomShape::Polygon;
+  room.shape.polygonCount = 6;
+  const double ell[12] = { 0., 0., 1., 0., 1., 0.4, 0.4, 0.4, 0.4, 1., 0., 1. };
+  for (int i = 0; i < 12; i++)
+    room.shape.polygon[i] = ell[i];
+  room.sourceWidth = 0.;
+  room.source = { 8., 2., 2. };
+  room.listener = { 2., 6., 2. };
+  const RoomGeometry g = MakeGeometry(room);
+  CHECK(!g.plan.convex);
+  const ImageList list = ComputeImages(g, g.sourceCentre, g.listener);
+  auto has = [&](double x, double y) {
+    for (int i = 0; i < list.count; i++)
+      if (list.images[i].order == 1 && std::abs(list.images[i].position.x - x) < 1e-6 && std::abs(list.images[i].position.y - y) < 1e-6)
+        return true;
+    return false;
+  };
+  CHECK(has(8., -2.));  // the front wall is in sight of both
+  CHECK(!has(12., 2.)); // the far side wall of the source's arm is hidden by the inner corner
+  // Positions outside the plan are moved inside it.
+  room.listener = { 8., 8., 1.2 };
+  const RoomGeometry g2 = MakeGeometry(room);
+  CHECK(g2.plan.Contains({ g2.listener.x, g2.listener.y }));
+}
+
+TEST_CASE("Shapes: templates, vault volume and the rendered decay")
+{
+  using namespace vr::acoustics;
+  constexpr double fs = 48000.;
+  for (int sh = 2; sh <= 4; sh++)
+  {
+    ReverbSettings s;
+    s.room.width = 24.; s.room.length = 40.; s.room.height = 12.;
+    s.room.shape.shape = static_cast<RoomShape>(sh);
+    s.room.shape.naveWidth = 10.;
+    s.room.shape.vaultRise = 6.;
+    s.room.source = { 12., 8., 1.6 };
+    s.room.listener = { 12., 26., 1.2 };
+    const RoomGeometry g = MakeGeometry(s.room);
+    const double area = g.plan.Area();
+    const double expected = area * 12. + area * 6. * (sh == 4 ? 2. / 3. : 3.14159265358979 / 4.);
+    CHECK_MSG(std::abs(g.Volume() - expected) < 1e-6 * expected, "shape %d: V %.1f, expected %.1f", sh, g.Volume(), expected);
+    CHECK(g.h > 12. && g.h < 18.); // equivalent height between the springing and the crown
+    CHECK(g.plan.Contains({ g.sourceCentre.x, g.sourceCentre.y }) && g.plan.Contains({ g.listener.x, g.listener.y }));
+
+    s.modDepthMs = 0.1;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const BandArray target = PhysicalRt60(s.room, s.bandFreqs);
+    std::vector<float> irL, irR;
+    RenderImpulseResponse(engine, static_cast<int>(fs * (1.3 * *std::max_element(target.begin(), target.end()) + 0.3)), irL, irR);
+    std::vector<float> ir(irL.size());
+    for (size_t n = 0; n < ir.size(); n++)
+      ir[n] = irL[n] + irR[n];
+    CHECK(AllFinite(ir));
+    int images = engine.GetEarly().GetArray().count > 0 ? ComputeImages(g, g.sourceL, g.listener).count : 0;
+    std::printf("     shape %d: %d walls, %d images, V %.0f m3, RT60 at 1 kHz %.2f s, measured T30", sh, g.plan.n, images, g.Volume(), target[6]);
+    for (int k = 3; k <= 8; k++)
+    {
+      const double m = MeasureT30(ir, s.bandFreqs[k], fs);
+      std::printf(" %.2f", m);
+      CHECK_MSG(std::abs(m - target[k]) <= 0.15 * target[k], "shape %d, %g Hz: room %.2f s, measured %.2f s", sh, s.bandFreqs[k], target[k], m);
+    }
+    std::printf("\n");
+  }
+}
+
+TEST_CASE("Shapes: changing the shape is click-free")
+{
+  // Shoebox -> rotunda -> cross while a sine plays: no jump larger than the signal's own steps.
+  constexpr double fs = 48000.;
+  ReverbSettings s;
+  ReverbEngine engine;
+  engine.SetSettings(s);
+  engine.Prepare(fs);
+  const int block = 64;
+  std::vector<float> inL(block), inR(block), outL(block), outR(block);
+  double phase = 0., worst = 0., prev = 0.;
+  for (int b = 0; b < 600; b++)
+  {
+    if (b == 200) { s.room.shape.shape = vr::acoustics::RoomShape::Rotunda; engine.SetSettings(s); }
+    if (b == 400) { s.room.shape.shape = vr::acoustics::RoomShape::LatinCross; engine.SetSettings(s); }
+    for (int i = 0; i < block; i++)
+    {
+      inL[i] = inR[i] = static_cast<float>(0.5 * std::sin(phase));
+      phase += 2. * 3.14159265358979 * 220. / fs;
+    }
+    engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+    for (int i = 0; i < block; i++)
+    {
+      if (b > 20)
+        worst = std::max(worst, std::abs(outL[i] - prev));
+      prev = outL[i];
+    }
+  }
+  std::printf("     largest sample step %.4f\n", worst);
+  CHECK(worst < 0.1);
 }
