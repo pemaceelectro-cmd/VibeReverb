@@ -33,9 +33,9 @@ struct Material
   double alpha[kNumOctaves];
 };
 
-inline const std::array<Material, 16>& MaterialLibrary()
+inline const std::array<Material, 22>& MaterialLibrary()
 {
-  static const std::array<Material, 16> lib {{
+  static const std::array<Material, 22> lib {{
     { "Concrete, smooth",            { 0.01, 0.01, 0.02, 0.02, 0.02, 0.03 } },
     { "Concrete block, painted",     { 0.10, 0.05, 0.06, 0.07, 0.09, 0.08 } },
     { "Brick, unglazed",             { 0.03, 0.03, 0.03, 0.04, 0.05, 0.07 } },
@@ -52,6 +52,16 @@ inline const std::array<Material, 16>& MaterialLibrary()
     { "Acoustic ceiling tiles",      { 0.70, 0.66, 0.72, 0.92, 0.88, 0.75 } },
     { "Audience, upholstered seats", { 0.39, 0.57, 0.80, 0.94, 0.92, 0.87 } },
     { "Audience in wooden pews",     { 0.57, 0.61, 0.75, 0.86, 0.91, 0.86 } },
+    // Composite surfaces (2026-12-17). A shoebox has one material per surface
+    // class, so these stand for a whole surface of a real room, with its doors,
+    // windows, balconies or furniture. They were fitted so that the factory
+    // spaces match published measurements (docs/ARCHITECTURE.md, section 15.1).
+    { "Hall walls (wood, windows, balconies)", { 0.25, 0.19, 0.13, 0.09, 0.10, 0.11 } },
+    { "Treated walls (panels, bass traps)",    { 0.30, 0.27, 0.15, 0.11, 0.13, 0.15 } },
+    { "Floor with wooden pews, part filled",   { 0.24, 0.30, 0.33, 0.41, 0.43, 0.43 } },
+    { "Open arcades, aisles and chapels",      { 0.25, 0.26, 0.25, 0.25, 0.26, 0.23 } },
+    { "Rug and upholstered furniture",         { 0.10, 0.45, 0.62, 0.64, 0.64, 0.64 } },
+    { "Audience, with aisles and stage",       { 0.35, 0.50, 0.70, 0.81, 0.79, 0.75 } },
   }};
   return lib;
 }

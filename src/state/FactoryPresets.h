@@ -33,14 +33,23 @@ struct FactorySpace
 inline const std::array<FactorySpace, 7>& FactorySpaces()
 {
   static const std::array<FactorySpace, 7> spaces {{
-    // name            w     l     h     walls ceil floor  source                 listener          pre-delay
-    { "Room",          5.,   6.,   2.8, { 3,   4,  11 },   2.5,  1.5, 1.4, 1.0,   2.5,  4.2, 1.2,    0. },
-    { "Studio",        8.,  10.,   3.5, { 7,  13,   8 },   4.0,  2.5, 1.5, 1.5,   4.0,  6.5, 1.2,    3. },
-    { "Stage",        15.,  12.,   9.,  { 7,  13,   8 },   7.5,  3.0, 1.6, 3.0,   7.5,  8.5, 1.5,    8. },
-    { "Chamber hall", 14.,  24.,  10.,  { 3,   7,  14 },   7.0,  4.0, 1.6, 3.0,   7.0, 15.0, 1.2,   12. },
-    { "Hall",         25.,  40.,  16.,  { 3,   7,  14 },  12.5,  6.0, 1.6, 6.0,  12.5, 24.0, 1.2,   20. },
-    { "Church",       14.,  35.,  15.,  { 5,   7,  10 },   7.0,  5.0, 1.8, 3.0,   7.0, 22.0, 1.2,   15. },
-    { "Cathedral",    35., 100.,  30.,  { 5,   7,  10 },  17.5, 12.0, 2.0, 6.0,  17.5, 55.0, 1.2,   25. },
+    // Dimensions and target decay times from published data (docs/ARCHITECTURE.md, 15.1):
+    //   Room:         furnished living room, about 0.5 s (Perkin; BRE; Korean field study 0.48 s)
+    //   Studio:       live room, 0.4-0.6 s at 500 Hz
+    //   Stage:        large scoring stage / orchestral studio, about 1.2-1.4 s
+    //   Chamber hall: Wigmore Hall, London: 22.9 x 12.3 m, 2,870 m3, about 1.5 s occupied
+    //   Hall:         Musikverein, Vienna: 48.9 x 19.1 x 17.75 m, about 2.0 s occupied
+    //   Church:       stone church of about 7,000 m3, 3-4 s (35-church surveys; Cistercian abbeys)
+    //   Cathedral:    about 100,000 m3, 5.7 s mid (St John Lateran, 120,000 m3); bass about
+    //                 twice the 4 kHz value (Murcia: 4.5 s at 125 Hz, 2.3 s at 4 kHz)
+    // name            w      l      h      walls ceil floor  source                  listener          pre-delay
+    { "Room",          5.,    6.,    2.6, {  4,   3,  20 },    2.5,  1.5, 1.2, 1.0,    2.5,  4.2, 1.2,    0. },
+    { "Studio",        8.,   10.,    3.5, { 17,   7,  11 },    4.0,  3.0, 1.5, 1.5,    4.0,  6.5, 1.5,    3. },
+    { "Stage",        20.,   28.,   12.,  { 17,  13,   8 },   10.0,  6.0, 1.6, 4.0,   10.0, 14.0, 3.0,    8. },
+    { "Chamber hall", 12.3,  22.9,  10.2, {  4,   3,  21 },    6.15, 3.5, 1.5, 3.0,    6.15, 13.0, 1.2,  10. },
+    { "Hall",         19.1,  48.9,  17.75,{ 16,   3,  14 },    9.55, 6.0, 1.6, 8.0,    9.55, 24.0, 1.2,  15. },
+    { "Church",       14.,   35.,   15.,  {  5,   7,  18 },    7.0,  5.0, 1.8, 3.0,    7.0, 22.0, 1.2,   15. },
+    { "Cathedral",    35.,  100.,   30.,  { 19,   5,   5 },   17.5, 12.0, 2.0, 6.0,   17.5, 55.0, 1.2,   25. },
   }};
   return spaces;
 }

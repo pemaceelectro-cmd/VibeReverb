@@ -495,6 +495,19 @@ These choices were made while building M1 and M2. They refine the plan above.
 * **Undo/redo (M5).** `src/state/History.h`: 50 snapshots of every parameter (normalized). An edit is recorded when no gesture is active and the values have been still for 0.4 s, so a wheel spin or a typed value is one step; every UI edit is seen through `SendParameterValueFromUI`. Changes that do not come from the UI (host automation, a state loaded by the host) are adopted without a step, so undo never reverts them. Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z, and two header buttons.
 * **A/B (M5).** Two complete settings; a slot never used starts as a copy of the other. Switching is one undo step. The copy button copies the current settings to the other slot. The state chunk (version 2) stores the active slot and the other slot's values after the parameters.
 * **Header (M5).** Name, previous / preset / next, A|B and copy, undo and redo on the left; input mute (standalone only), zoom and the IN/OUT meters stacked on the right, so the row fits at 800 px. Icons are drawn as vectors (no font glyphs).
+* **Factory spaces from measurements (2026-12-17).** The 7 spaces are based on published data, and the tests check each one twice: the room model's RT60, then the T30 measured per band on the engine's rendered impulse response (within 15 % of the model from 100 Hz to 4 kHz).
+
+  | Space | Based on | Size | Published | Model, mid (1–1.6 kHz) | Model, 125 Hz |
+  |---|---|---|---|---|---|
+  | Room | Furnished living room (Perkin et al.; BRE; Korean field study) | 5 × 6 × 2.6 m, 78 m³ | ≈ 0.5 s (0.48 s measured) | 0.48 s | 0.58 s |
+  | Studio | Live room | 8 × 10 × 3.5 m, 280 m³ | 0.4–0.6 s at 500 Hz | 0.49 s | 0.59 s |
+  | Stage | Scoring stage / orchestral studio | 20 × 28 × 12 m, 6,720 m³ | ≈ 0.9–1.4 s | 1.28 s | 1.06 s |
+  | Chamber hall | Wigmore Hall, London (Arup, IOA 2006) | 22.9 × 12.3 × 10.2 m, 2,870 m³ | ≈ 1.5 s occupied | 1.44 s | 1.30 s |
+  | Hall | Musikverein, Vienna (dimensions: Musikverein; RT: Beranek, Gade) | 48.9 × 19.1 × 17.75 m | ≈ 2.0 s occupied (3.1 s empty) | 1.90 s | 2.40 s |
+  | Church | Stone church (surveys of 36 churches; Cistercian abbeys of 7,000–15,000 m³) | 14 × 35 × 15 m, 7,350 m³ | 3–5 s | 3.15 s | 3.89 s |
+  | Cathedral | Large cathedral (St John Lateran 120,000 m³: 5.7 s; Murcia: 4.5 s at 125 Hz, 2.3 s at 4 kHz) | 35 × 100 × 30 m, 105,000 m³ | ≈ 5.5–6 s | 5.38 s | 7.15 s |
+
+  The halls are set occupied (audience on the floor), as they are heard in concert. A shoebox has one material per surface class, so six composite materials were added to the library (hall walls with windows and balconies, treated studio walls, a floor with pews, open arcades and chapels, a furnished floor, an audience with aisles). They stand for a whole real surface and were fitted to the published values. Before this change the bass decay was far too long (cathedral 13 s at 125 Hz, church 6.4 s) because no surface absorbed low frequencies, and the hall was 1.9 s instead of about 2 s with the wrong dimensions.
 * **Mock-ups (M5).** A canvas of the 8 tabs at 900×650 is the design review of §9.1b; the UI work after the header waits for its approval.
 
 ---

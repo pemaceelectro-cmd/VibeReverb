@@ -16,7 +16,7 @@ It combines:
 Milestone **M5 (interface), in progress**: the plug-in builds as VST3, CLAP and a standalone app.
 
 * **Room** tab: a rectangular room on a plan view. You can drag the source, the listener and the walls, and type every value. The tab also sets the source and listener heights, the stereo source width, the listener direction, and the air temperature and humidity.
-* **Materials** tab: walls, ceiling and floor, each from a library of 16 materials or edited per band (12 absorption coefficients). The tab shows the room's RT60 per band (Eyring or Sabine, with ISO 9613-1 air absorption).
+* **Materials** tab: walls, ceiling and floor, each from a library of 22 materials or edited per band (12 absorption coefficients). The tab shows the room's RT60 per band (Eyring or Sabine, with ISO 9613-1 air absorption).
 * **Microphones** tab: 7 stereo arrays (A/B, XY, ORTF, NOS, Blumlein, Decca tree, Mid-Side) with editable spacing, angle and polar pattern, drawn from above with their patterns.
 * **Spatialized dry signal**: the direct sound reaches each capsule with its own delay and pattern gain. At 0 % *Spatialization* it has no added latency and stays at input level; at 100 % it has the room's real distance delay and level. *Raw input* is available for classic insert use.
 * **Early reflections**: image sources up to order 2 (24 per source), filtered by the materials and the air, picked up by every capsule of the array.
@@ -26,7 +26,7 @@ Milestone **M5 (interface), in progress**: the plug-in builds as VST3, CLAP and 
 * Every change is click-free (all values smoothed, structural changes crossfaded), and this is checked by tests.
 * Every value can be typed with the keyboard: click a number.
 * **Undo/redo** (Ctrl+Z, Ctrl+Y, 50 steps) and **A/B comparison** in the header, with previous/next preset buttons. The A/B slots are saved with the session.
-* **Presets** menu in the header: 7 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral), each in a Neutral, Warm or Bright version. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
+* **Presets** menu in the header: 7 spaces (Room, Studio, Stage, Chamber hall, Hall, Church, Cathedral), each in a Neutral, Warm or Bright version. The spaces are based on published measurements (for example Wigmore Hall and the Vienna Musikverein), and their decay is measured on the rendered reverb in the tests. A preset sets the room, materials, positions, pre-delay and decay; it keeps the levels and engine settings.
 * CPU use at 48 kHz (early and late, stereo, ORTF): about 3.3 % of one core with 16 lines, and 4.6 % with 32 lines.
 
 Surround, binaural and the 3D waterfall come in the next milestones. The architecture plan is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

@@ -539,9 +539,11 @@ TEST_CASE("Late reverb level matches the diffuse field of the room (within 3 dB)
 TEST_CASE("Factory spaces have plausible decay times")
 {
   using namespace vr::acoustics;
-  // Expected mid-frequency RT60 ranges (s), from small room to cathedral.
-  static const double lo[] = { 0.25, 0.3, 0.6, 1.2, 1.5, 2.0, 4.0 };
-  static const double hi[] = { 0.8, 1.0, 1.6, 2.4, 3.0, 5.0, 9.0 };
+  // Expected mid-frequency RT60 ranges (s), from the published values the spaces
+  // are based on (see FactoryPresets.h): living room, live room, scoring stage,
+  // Wigmore Hall, Musikverein (occupied), stone church, large cathedral.
+  static const double lo[] = { 0.40, 0.40, 1.1, 1.3, 1.8, 2.8, 4.8 };
+  static const double hi[] = { 0.60, 0.65, 1.5, 1.7, 2.2, 4.0, 6.5 };
   for (int i = 0; i < static_cast<int>(vr::FactorySpaces().size()); i++)
   {
     const auto& sp = vr::FactorySpaces()[i];
@@ -552,9 +554,13 @@ TEST_CASE("Factory spaces have plausible decay times")
       r.absorption[surf] = MaterialAtBands(MaterialLibrary()[sp.material[surf]], freqs);
     const BandArray rt = PhysicalRt60(r, freqs);
     const double mid = std::sqrt(rt[6] * rt[7]);
-    std::printf("     %-13s RT60 %.2f s at 1-1.6 kHz (%.2f s at 125 Hz, %.2f s at 6.3 kHz)\n", sp.name, mid, rt[1], rt[10]);
+    std::printf("     %-13s %6.0f m3  RT60:", sp.name, sp.w * sp.l * sp.h);
+    for (int k = 0; k < vr::dsp::kNumDecayBands; k++)
+      std::printf(" %.2f", rt[k]);
+    std::printf("  (mid %.2f s)\n", mid);
     CHECK_MSG(mid >= lo[i] && mid <= hi[i], "%s: %.2f s", sp.name, mid);
-    CHECK_MSG(rt[1] <= 2.5 * mid, "%s: bass decay %.2f s too long", sp.name, rt[1]);
+    // Bass ratio of real rooms: the 125 Hz decay stays within about 1.5 x the mid value.
+    CHECK_MSG(rt[1] <= 1.5 * mid, "%s: bass decay %.2f s too long", sp.name, rt[1]);
   }
 }
 
@@ -1020,4 +1026,52 @@ TEST_CASE("Spectrum: a full-scale sine reads 0 dB at its bin")
   vr::dsp::ComputeSpectrumDb(x, db);
   CHECK_MSG(std::abs(db[200]) < 0.1, "peak %.2f dB", db[200]);
   CHECK_MSG(db[400] < -80.f, "far bin %.1f dB", db[400]);
+}
+
+TEST_CASE("Factory spaces: the rendered reverb decays as the room predicts")
+{
+  // Each space rendered through the whole engine (direct sound, early reflections
+  // and late reverb), then measured like a real room: T30 per band of the impulse
+  // response at the listener (left + right).
+  using namespace vr::acoustics;
+  constexpr double fs = 48000.;
+  for (int i = 0; i < static_cast<int>(vr::FactorySpaces().size()); i++)
+  {
+    const auto& sp = vr::FactorySpaces()[i];
+    ReverbSettings s;
+    s.decayMode = DecayMode::Physical;
+    s.room.width = sp.w; s.room.length = sp.l; s.room.height = sp.h;
+    s.room.source = { sp.srcX, sp.srcY, sp.srcZ };
+    s.room.sourceWidth = sp.srcWidth;
+    s.room.listener = { sp.lisX, sp.lisY, sp.lisZ };
+    const BandArray freqs = DefaultBandFreqs();
+    for (int surf = 0; surf < 3; surf++)
+      s.room.absorption[surf] = MaterialAtBands(MaterialLibrary()[sp.material[surf]], freqs);
+    s.modDepthMs = 0.1;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const BandArray target = PhysicalRt60(s.room, freqs);
+    const double maxRt = *std::max_element(target.begin(), target.end());
+    const int length = static_cast<int>(fs * (maxRt * 1.3 + 0.3));
+    std::vector<float> irL, irR;
+    RenderImpulseResponse(engine, length, irL, irR);
+    std::vector<float> ir(length);
+    for (int n = 0; n < length; n++)
+      ir[n] = irL[n] + irR[n];
+    std::printf("     %-13s band:     ", sp.name);
+    for (int k = 1; k <= 9; k++)
+      std::printf(" %6.0f", freqs[k]);
+    std::printf("\n     %-13s room:     ", "");
+    for (int k = 1; k <= 9; k++)
+      std::printf(" %6.2f", target[k]);
+    std::printf("\n     %-13s measured: ", "");
+    for (int k = 1; k <= 9; k++)
+    {
+      const double m = MeasureT30(ir, freqs[k], fs);
+      std::printf(" %6.2f", m);
+      CHECK_MSG(std::abs(m - target[k]) <= 0.15 * target[k], "%s, %g Hz: room %.2f s, measured %.2f s", sp.name, freqs[k], target[k], m);
+    }
+    std::printf("\n");
+  }
 }
