@@ -65,6 +65,7 @@ void InitParameters(iplug::IPluginBase& plugin)
     const dsp::ReverbSettings defaults;
     plugin.GetParam(kMatrixMod)->InitDouble("Matrix mod", 100. * defaults.matrixModRad / dsp::Fdn::kMaxMatrixModRad, 0., 100., 0.1, "%");
     plugin.GetParam(kMatrixRate)->InitDouble("Matrix rate", defaults.matrixModRateHz, 0.1, 5., 0.01, "Hz", 0, "", IParam::ShapeExp());
+    plugin.GetParam(kLineDiffusion)->InitDouble("Line diffusion", 100. * defaults.lineAllpassGain / dsp::Fdn::kMaxLineAllpassGain, 0., 100., 0.1, "%");
   }
 
   // Decay bands: frequency and RT60 of each band, defaults from DecayBands.h

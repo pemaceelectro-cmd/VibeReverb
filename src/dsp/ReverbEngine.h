@@ -55,6 +55,7 @@ struct ReverbSettings
   double modDepthMs = 0.25;
   double matrixModRateHz = 2.0;    // time-varying matrix: rotation rate
   double matrixModRad = 1.2;       // time-varying matrix: rotation depth (0 = fixed matrix)
+  double lineAllpassGain = 0.3;    // all-pass in each FDN line (0 = plain delay)
 
   // Decay
   BandArray bandFreqs = DefaultBandFreqs();

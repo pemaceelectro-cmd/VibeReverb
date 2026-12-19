@@ -200,6 +200,9 @@ TEST_CASE("FDN is lossless with the attenuation removed (both matrices, all orde
       // The rotations of the time-varying matrix are orthogonal: they keep the energy.
       fdn.SetMatrixModulation(2., Fdn::kMaxMatrixModRad);
       fdn.SnapMatrixModulation();
+      // So is the all-pass in each line (with the weight 1 - g^2 on its buffer).
+      fdn.SetLineAllpass(Fdn::kMaxLineAllpassGain);
+      fdn.SnapLineAllpass();
 
       std::vector<float> in(1, 0.f), outL(1, 0.f), outR(1, 0.f);
       std::mt19937 rng(order);
@@ -245,6 +248,9 @@ TEST_CASE("RT60 per band is within 10 % of the target (44.1, 48, 96 kHz; N = 8 a
         // checks the attenuation design, so the matrix is fixed here; the decay with
         // the time-varying matrix is checked on averaged responses (see below).
         s.matrixModRad = 0.;
+        // The line all-passes add group delay ripple that one response shows as scatter
+        // in the low bands: off here, checked on averaged responses below.
+        s.lineAllpassGain = 0.;
         engine.SetSettings(s);
         engine.SetPartsEnabled(false, true); // late reverb only
         engine.Prepare(fs);
@@ -1226,6 +1232,7 @@ TEST_CASE("Factory spaces: the rendered reverb decays as the room predicts")
       s.room.absorption[surf] = MaterialAtBands(MaterialLibrary()[sp.material[surf]], freqs);
     s.modDepthMs = 0.1;
     s.matrixModRad = 0.; // one realization (see the RT60 test); checked with averaging below
+    s.lineAllpassGain = 0.;
     ReverbEngine engine;
     engine.SetSettings(s);
     engine.Prepare(fs);
@@ -1841,6 +1848,92 @@ TEST_CASE("Time-varying matrix: same decay, less coloured tail")
     }
     const double d2 = MaxSecondDifference(all, 21 * block);
     std::printf("     depth and rate changes: largest second difference %.4f\n", d2);
+    CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
+  }
+}
+
+/** Normalized echo density (Abel & Huang 2006) of y in a 20 ms Hann window centred on sample c:
+ *  share of samples above the window's standard deviation, over that of Gaussian noise (0.3173).
+ *  About 1 for a dense, noise-like tail, near 0 for sparse echoes. */
+double EchoDensity(const std::vector<float>& y, int c, double fs)
+{
+  const int w = static_cast<int>(0.02 * fs);
+  double weightSum = 0., power = 0.;
+  for (int i = 0; i < w; i++)
+  {
+    const double h = 0.5 - 0.5 * std::cos(2. * 3.14159265358979 * i / w);
+    const double v = y[c - w / 2 + i];
+    weightSum += h;
+    power += h * v * v;
+  }
+  const double sd = std::sqrt(power / weightSum);
+  double above = 0.;
+  for (int i = 0; i < w; i++)
+  {
+    const double h = 0.5 - 0.5 * std::cos(2. * 3.14159265358979 * i / w);
+    if (std::abs(y[c - w / 2 + i]) > sd)
+      above += h;
+  }
+  return above / weightSum / 0.3173;
+}
+
+TEST_CASE("Line all-passes: denser start of the tail, no click on a gain change")
+{
+  using namespace vr::acoustics;
+  constexpr double fs = 48000.;
+  const auto& sp = vr::FactorySpaces()[0]; // Room: short lines, the sparsest start
+  ReverbSettings room;
+  room.decayMode = DecayMode::Physical;
+  room.room.width = sp.w; room.room.length = sp.l; room.room.height = sp.h;
+  room.room.source = { sp.srcX, sp.srcY, sp.srcZ };
+  room.room.listener = { sp.lisX, sp.lisY, sp.lisZ };
+  const BandArray freqs = DefaultBandFreqs();
+  for (int surf = 0; surf < 3; surf++)
+    room.room.absorption[surf] = MaterialAtBands(MaterialLibrary()[sp.material[surf]], freqs);
+
+  // 1. Echo density 10 ms into the late reverb, averaged over 3 impulses.
+  double density[2] = {};
+  for (int on = 0; on < 2; on++)
+  {
+    ReverbSettings s = room;
+    s.lineAllpassGain = on ? Fdn::kMaxLineAllpassGain : 0.;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.SetPartsEnabled(false, true);
+    engine.Prepare(fs);
+    for (int rep = 0; rep < 3; rep++)
+    {
+      std::vector<float> irL, irR;
+      RenderImpulseResponse(engine, static_cast<int>(0.1 * fs), irL, irR);
+      density[on] += EchoDensity(irL, static_cast<int>(0.01 * fs), fs) / 3.;
+    }
+  }
+  std::printf("     Room echo density at 10 ms: plain lines %.2f, all-passes %.2f (noise = 1)\n", density[0], density[1]);
+  CHECK_MSG(density[1] > density[0] + 0.05, "plain %.2f, all-passes %.2f", density[0], density[1]);
+
+  // 2. Changing the gain while a sine plays makes no click.
+  {
+    ReverbSettings s;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const int block = 64;
+    std::vector<float> inL(block), inR(block), outL(block), outR(block), all;
+    double phase = 0.;
+    for (int b = 0; b < 900; b++)
+    {
+      if (b == 300) { s.lineAllpassGain = Fdn::kMaxLineAllpassGain; engine.SetSettings(s); }
+      if (b == 600) { s.lineAllpassGain = 0.; engine.SetSettings(s); }
+      for (int i = 0; i < block; i++)
+      {
+        inL[i] = inR[i] = static_cast<float>(0.5 * std::sin(phase));
+        phase += 2. * 3.14159265358979 * 220. / fs;
+      }
+      engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+      all.insert(all.end(), outL.begin(), outL.end());
+    }
+    const double d2 = MaxSecondDifference(all, 21 * block);
+    std::printf("     all-pass gain changes: largest second difference %.4f\n", d2);
     CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
   }
 }

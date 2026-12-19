@@ -115,6 +115,7 @@ enum EParams
   // --- Time-varying feedback matrix (1.1) ---
   kMatrixMod = kPolyFirst + 2 * acoustics::kMaxPolygonVertices, // %, rotation depth (100 % = Fdn::kMaxMatrixModRad)
   kMatrixRate,        // Hz, rotation rate
+  kLineDiffusion,     // %, all-pass gain in each FDN line (100 % = Fdn::kMaxLineAllpassGain)
 
   kNumParams
 };
