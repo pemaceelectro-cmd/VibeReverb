@@ -1573,15 +1573,17 @@ TEST_CASE("Shapes: templates, vault volume and the rendered decay")
 
 TEST_CASE("Shapes: changing the shape is click-free")
 {
-  // Shoebox -> rotunda -> cross while a sine plays: no jump larger than the signal's own steps.
+  // Shoebox -> rotunda -> cross while a sine plays. The largest second difference
+  // measures clicks independently of the reverb level, which differs between the
+  // rooms (the same metric and limit as the other click tests).
   constexpr double fs = 48000.;
   ReverbSettings s;
   ReverbEngine engine;
   engine.SetSettings(s);
   engine.Prepare(fs);
   const int block = 64;
-  std::vector<float> inL(block), inR(block), outL(block), outR(block);
-  double phase = 0., worst = 0., prev = 0.;
+  std::vector<float> inL(block), inR(block), outL(block), outR(block), all;
+  double phase = 0.;
   for (int b = 0; b < 600; b++)
   {
     if (b == 200) { s.room.shape.shape = vr::acoustics::RoomShape::Rotunda; engine.SetSettings(s); }
@@ -1592,17 +1594,12 @@ TEST_CASE("Shapes: changing the shape is click-free")
       phase += 2. * 3.14159265358979 * 220. / fs;
     }
     engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
-    for (int i = 0; i < block; i++)
-    {
-      if (b > 20)
-        worst = std::max(worst, std::abs(outL[i] - prev));
-      prev = outL[i];
-    }
+    all.insert(all.end(), outL.begin(), outL.end());
   }
-  std::printf("     largest sample step %.4f\n", worst);
-  CHECK(worst < 0.1);
+  const double d2 = MaxSecondDifference(all, 21 * block);
+  std::printf("     largest second difference %.4f\n", d2);
+  CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
 }
-
 
 TEST_CASE("Mix: one control for the dry/wet balance, constant power")
 {
@@ -1623,4 +1620,41 @@ TEST_CASE("Mix: one control for the dry/wet balance, constant power")
   vr::MixGains(m, d, w);
   CHECK_MSG(std::abs(20. * std::log10(w / d) + 12.) < 1e-9, "ratio kept: Mix %.1f %%", m);
   CHECK(vr::MixFromDryWetDb(-70., 0.) == 100. && vr::MixFromDryWetDb(0., -70.) == 0.);
+}
+
+TEST_CASE("Shapes: changing only the shape settings reaches the engine")
+{
+  // Every shape setting alone must be applied: shape, template dimensions, vault
+  // and polygon corners (each one compared in ReverbEngine's Same()).
+  constexpr double fs = 48000.;
+  ReverbSettings s;
+  ReverbEngine engine;
+  engine.SetSettings(s);
+  engine.Prepare(fs);
+  std::vector<float> in(64, 0.f), outL(64), outR(64);
+  auto settle = [&]() {
+    for (int b = 0; b < 20; b++)
+      engine.Process(in.data(), in.data(), outL.data(), outR.data(), 64);
+  };
+  auto state = [&]() { return std::make_pair(engine.GetEarlyInfo().mixingTimeS, engine.GetTargetRt60()[5]); };
+  auto changed = [&](const char* what, auto edit) {
+    const auto before = state();
+    edit(s);
+    engine.SetSettings(s);
+    settle();
+    const auto after = state();
+    CHECK_MSG(after != before, "%s: mixing time %.4f -> %.4f s, RT60 %.3f -> %.3f s", what, before.first, after.first,
+              before.second, after.second);
+  };
+  using vr::acoustics::RoomShape;
+  settle();
+  changed("shape", [](ReverbSettings& r) { r.room.shape.shape = RoomShape::LatinCross; });
+  changed("nave width", [](ReverbSettings& r) { r.room.shape.naveWidth = 8.; });
+  changed("transept", [](ReverbSettings& r) { r.room.shape.transeptWidth = 6.; });
+  changed("vault rise", [](ReverbSettings& r) { r.room.shape.vaultRise = 8.; });
+  changed("rotunda sides", [](ReverbSettings& r) { r.room.shape.shape = RoomShape::Rotunda; r.room.shape.rotundaSides = 6; });
+  changed("rotunda sides only", [](ReverbSettings& r) { r.room.shape.rotundaSides = 16; });
+  changed("polygon", [](ReverbSettings& r) { r.room.shape.shape = RoomShape::Polygon; });
+  changed("polygon corner", [](ReverbSettings& r) { r.room.shape.polygon[7] = 0.6; });
+  changed("polygon count", [](ReverbSettings& r) { r.room.shape.polygonCount = 4; });
 }

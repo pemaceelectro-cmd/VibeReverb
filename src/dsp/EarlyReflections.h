@@ -108,6 +108,7 @@ public:
     float progress = 1.f;    // 0..1 along the ramp (1 = steady)
     bool crossfade = false;
     int cls = 0;             // reflection class; -1: a head tap of the direct sound
+    int nextCls = 0;         // class requested by Configure(), taken once the tap is silent
     int capsule = 0;
   };
   static constexpr double kRampS = 0.006;
@@ -148,6 +149,8 @@ private:
 
   /** Adds a tap to a bus. Direct taps may be shorter than one sample (no latency in normalized mode). */
   void RenderTap(DelayLine& line, Tap& tap, float* bus, int n);
+  /** Starts the tap's next ramp if the current one has ended (a class change fades out first). */
+  void StartRamp(Tap& tap) const;
   float mRampStep = 1.f / 288.f; // progress per sample
   float mGlideMax = 36.f;        // samples: larger delay changes crossfade
 
@@ -162,11 +165,17 @@ private:
     float b0[kReflSections][4], b1[kReflSections][4], b2[kReflSections][4], a1[kReflSections][4], a2[kReflSections][4];
     float z1[kReflSections][4], z2[kReflSections][4];
   };
-  std::array<FilterGroup, kGroups> mBank {};
-  void SetChainCoeffs(int chain, const ReflectionEqDesign& design);
+  // Two banks (A and B): a new design crossfades from the previous one over kRampS.
+  std::array<std::array<FilterGroup, kGroups>, 2> mBank {};
+  std::array<std::array<float, acoustics::kNumReflectionClasses>, 2> mClassGain {};
+  int mBankActive = 0;
+  float mBankFade = 1.f;      // 0..1 progress of the crossfade to the active bank
+  bool mBankPending = false;  // mDesigns changed since the active bank was loaded
+  void LoadClassBank(int set);
+  void SetChainCoeffs(int set, int chain, const ReflectionEqDesign& design);
   void ClearChain(int chain);
   void ProcessClassFilters(float* const* early, int nCaps, int n);
-  std::array<float, acoustics::kNumReflectionClasses> mClassGain {};
+  void ProcessClassBank(int set, float* const* early, int nCaps, int n, float f0, float step);
 
   // Class buses (one chunk).
   float mBus[acoustics::kNumReflectionClasses][kMaxCapsules][kMaxChunk] {};

@@ -231,7 +231,9 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
         const Vec3 dir = toImage * (1. / dist);
         const bool live = used && k < nCaps;
         Tap& tap = mTaps[s][slotOf[i] * kMaxCapsules + k];
-        tap.cls = img.reflectionClass;
+        tap.nextCls = img.reflectionClass;
+        if (snap)
+          tap.cls = tap.nextCls;
         tap.capsule = k;
         setTap(tap, caps[k].PathFrom(dist, dir), live ? info.commonGain * caps[k].GainFor(dir) / dist : 0., 1.f);
         if (live)
@@ -289,7 +291,9 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
           const float minDelay = isDirect ? 0.f : 1.f;
           // Torso: low-passed (low part of the ear only), sources above the horizon.
           const double up = std::max(0., std::sin(phi / kDeg));
-          taps[0].cls = cls;
+          taps[0].nextCls = cls;
+          if (snap)
+            taps[0].cls = cls;
           taps[0].capsule = 2 * ear;
           setTap(taps[0], path + 2. * shoulder * up, g0 * torso * up, minDelay);
           for (int n = 0; n < kPinnaEchoes; n++)
@@ -301,7 +305,9 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
             for (int part = 0; part < 2; part++)
             {
               Tap& t = taps[1 + 2 * n + part];
-              t.cls = cls;
+              t.nextCls = cls;
+              if (snap)
+                t.cls = cls;
               t.capsule = 2 * ear + part;
               setTap(t, path + extra, g0 * rho * (part == 0 ? 1. : alpha), minDelay);
             }
@@ -332,9 +338,18 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
       targetDb[b] = db;
     }
     mDesigns[cls] = ReflectionEqDesigner::Design(freqs, targetDb, mFs);
-    for (int k = 0; k < kMaxCapsules; k++)
-      SetChainCoeffs(k * kNumReflectionClasses + cls, mDesigns[cls]);
-    mClassGain[cls] = static_cast<float>(std::pow(10., mDesigns[cls].gainDb / 20.));
+  }
+  // New class filters: at once after a reset, otherwise crossfaded in Process()
+  // (a jump of the coefficients of a running filter clicks).
+  if (snap)
+  {
+    LoadClassBank(mBankActive);
+    mBankFade = 1.f;
+    mBankPending = false;
+  }
+  else
+  {
+    mBankPending = true;
   }
 
   // Direct path: air absorption over the mean direct distance, kept in proportion
@@ -370,9 +385,19 @@ inline float ReadAt(const DelayLine& line, float age)
 
 } // namespace
 
-void EarlyReflections::SetChainCoeffs(int chain, const ReflectionEqDesign& design)
+void EarlyReflections::LoadClassBank(int set)
 {
-  FilterGroup& g = mBank[chain / 4];
+  for (int cls = 0; cls < kNumReflectionClasses; cls++)
+  {
+    for (int k = 0; k < kMaxCapsules; k++)
+      SetChainCoeffs(set, k * kNumReflectionClasses + cls, mDesigns[cls]);
+    mClassGain[set][cls] = static_cast<float>(std::pow(10., mDesigns[cls].gainDb / 20.));
+  }
+}
+
+void EarlyReflections::SetChainCoeffs(int set, int chain, const ReflectionEqDesign& design)
+{
+  FilterGroup& g = mBank[set][chain / 4];
   const int lane = chain % 4;
   for (int k = 0; k < kReflSections; k++)
   {
@@ -387,19 +412,56 @@ void EarlyReflections::SetChainCoeffs(int chain, const ReflectionEqDesign& desig
 
 void EarlyReflections::ClearChain(int chain)
 {
-  FilterGroup& g = mBank[chain / 4];
-  for (int k = 0; k < kReflSections; k++)
-    g.z1[k][chain % 4] = g.z2[k][chain % 4] = 0.f;
+  for (auto& bank : mBank)
+  {
+    FilterGroup& g = bank[chain / 4];
+    for (int k = 0; k < kReflSections; k++)
+      g.z1[k][chain % 4] = g.z2[k][chain % 4] = 0.f;
+  }
 }
 
 void EarlyReflections::ProcessClassFilters(float* const* early, int nCaps, int n)
 {
+  // A new design waiting: load it into the idle bank, starting from the active
+  // bank's state (the designs are close), and crossfade to it over kRampS.
+  if (mBankFade >= 1.f && mBankPending)
+  {
+    const int next = 1 - mBankActive;
+    LoadClassBank(next);
+    for (int gi = 0; gi < kGroups; gi++)
+      for (int k = 0; k < kReflSections; k++)
+        for (int lane = 0; lane < 4; lane++)
+        {
+          mBank[next][gi].z1[k][lane] = mBank[mBankActive][gi].z1[k][lane];
+          mBank[next][gi].z2[k][lane] = mBank[mBankActive][gi].z2[k][lane];
+        }
+    mBankActive = next;
+    mBankFade = 0.f;
+    mBankPending = false;
+  }
+  const float f0 = mBankFade;
+  if (f0 < 1.f)
+  {
+    ProcessClassBank(1 - mBankActive, early, nCaps, n, f0, -mRampStep); // old bank: 1 - p
+    ProcessClassBank(mBankActive, early, nCaps, n, f0, mRampStep);       // new bank: p
+    mBankFade = std::min(1.f, f0 + n * mRampStep);
+  }
+  else
+  {
+    ProcessClassBank(mBankActive, early, nCaps, n, 1.f, 0.f);
+  }
+}
+
+void EarlyReflections::ProcessClassBank(int set, float* const* early, int nCaps, int n, float f0, float step)
+{
+  // Output weight of sample i: p = min(1, f0 + (i + 1) |step|), or 1 - p for a
+  // negative step (the bank fading out); 1 when step is 0.
   // Transposed direct form II, four chains per group; unused lanes read zeros.
   static const float kZeros[kMaxChunk] = {};
   const int nChains = nCaps * kNumReflectionClasses;
   for (int gi = 0; gi * 4 < nChains; gi++)
   {
-    FilterGroup& g = mBank[gi];
+    FilterGroup& g = mBank[set][gi];
     const float* in[4];
     float gain[4];
     int cap[4];
@@ -409,7 +471,7 @@ void EarlyReflections::ProcessClassFilters(float* const* early, int nCaps, int n
       const bool used = chain < nChains;
       const int k = used ? chain / kNumReflectionClasses : 0, cls = used ? chain % kNumReflectionClasses : 0;
       in[lane] = used ? mBus[cls][k] : kZeros;
-      gain[lane] = used ? mClassGain[cls] : 0.f;
+      gain[lane] = used ? mClassGain[set][cls] : 0.f;
       cap[lane] = k;
     }
     __m128 b0[kReflSections], b1[kReflSections], b2[kReflSections], a1[kReflSections], a2[kReflSections];
@@ -432,7 +494,13 @@ void EarlyReflections::ProcessClassFilters(float* const* early, int nCaps, int n
         z2[k] = _mm_sub_ps(_mm_mul_ps(b2[k], v), _mm_mul_ps(a2[k], out));
         v = out;
       }
-      _mm_store_ps(y, _mm_mul_ps(v, vGain));
+      __m128 out = _mm_mul_ps(v, vGain);
+      if (step != 0.f)
+      {
+        const float p = std::min(1.f, f0 + (i + 1) * std::abs(step));
+        out = _mm_mul_ps(out, _mm_set1_ps(step > 0.f ? p : 1.f - p));
+      }
+      _mm_store_ps(y, out);
       for (int lane = 0; lane < 4; lane++)
         early[cap[lane]][i] += y[lane]; // unused lanes add 0 to capsule 0
     }
@@ -444,21 +512,41 @@ void EarlyReflections::ProcessClassFilters(float* const* early, int nCaps, int n
   }
 }
 
-void EarlyReflections::RenderTap(DelayLine& line, Tap& tap, float* bus, int n)
+void EarlyReflections::StartRamp(Tap& tap) const
 {
   // Start the next ramp once the previous one has ended.
-  if (tap.progress >= 1.f)
+  if (tap.progress < 1.f)
+    return;
+  tap.delay = tap.targetDelay;
+  tap.gain = tap.targetGain;
+  if (tap.nextCls != tap.cls)
   {
-    tap.delay = tap.targetDelay;
-    tap.gain = tap.targetGain;
-    if (tap.nextDelay != tap.targetDelay || tap.nextGain != tap.targetGain)
+    // The slot now holds an image of another reflection class, i.e. another class
+    // filter. Switching the bus while the tap sounds would be a click: fade the
+    // old image out on its own bus first, then switch and fade the new one in.
+    if (tap.gain != 0.f)
     {
-      tap.targetDelay = tap.nextDelay;
-      tap.targetGain = tap.nextGain;
-      tap.crossfade = std::abs(tap.targetDelay - tap.delay) > mGlideMax;
+      tap.targetDelay = tap.delay;
+      tap.targetGain = 0.f;
+      tap.crossfade = false;
       tap.progress = 0.f;
+      return;
     }
+    tap.cls = tap.nextCls;
+    tap.delay = tap.targetDelay = tap.nextDelay; // silent: the delay can jump
   }
+  if (tap.nextDelay != tap.targetDelay || tap.nextGain != tap.targetGain)
+  {
+    tap.targetDelay = tap.nextDelay;
+    tap.targetGain = tap.nextGain;
+    tap.crossfade = std::abs(tap.targetDelay - tap.delay) > mGlideMax;
+    tap.progress = 0.f;
+  }
+}
+
+void EarlyReflections::RenderTap(DelayLine& line, Tap& tap, float* bus, int n)
+{
+  StartRamp(tap); // no-op when the caller already started it
 
   if (tap.progress >= 1.f)
   {
@@ -531,12 +619,14 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
       for (int k = 0; k < nCaps; k++)
       {
         Tap& tap = mTaps[s][slot * kMaxCapsules + k];
+        StartRamp(tap); // may change the class, hence the bus
         RenderTap(line, tap, mBus[tap.cls][tap.capsule], n);
       }
     for (Tap& tap : mHeadTaps[s])
     {
       if (mHeadChunks == 0)
         break; // not binaural, and faded out
+      StartRamp(tap); // may change the class, hence the bus
       if (tap.cls >= 0)
       {
         RenderTap(line, tap, mBus[tap.cls][tap.capsule], n);
@@ -547,6 +637,7 @@ void EarlyReflections::Process(const float* rawL, const float* rawR, const float
       }
       else
       {
+        tap.cls = tap.nextCls;
         tap.delay = tap.targetDelay = tap.nextDelay;
         tap.gain = tap.targetGain = tap.nextGain;
         tap.progress = 1.f;
