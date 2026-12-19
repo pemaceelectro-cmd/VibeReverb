@@ -33,9 +33,17 @@ bool Differs(double a, double b, double relTol) { return std::abs(a - b) > relTo
 // bytes, which differ between two copies built separately.
 bool Same(const acoustics::Vec3& a, const acoustics::Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 
+bool Same(const acoustics::ShapeSettings& a, const acoustics::ShapeSettings& b)
+{
+  return a.shape == b.shape && a.naveWidth == b.naveWidth && a.transeptWidth == b.transeptWidth
+      && a.rotundaSides == b.rotundaSides && a.vaultRise == b.vaultRise && a.polygonCount == b.polygonCount
+      && a.polygon == b.polygon;
+}
+
 bool Same(const acoustics::RoomSettings& a, const acoustics::RoomSettings& b)
 {
-  return a.width == b.width && a.length == b.length && a.height == b.height && a.scale == b.scale && Same(a.source, b.source)
+  return a.width == b.width && a.length == b.length && a.height == b.height && a.scale == b.scale && Same(a.shape, b.shape)
+      && Same(a.source, b.source)
       && a.sourceWidth == b.sourceWidth && Same(a.listener, b.listener) && a.listenerYawDeg == b.listenerYawDeg
       && a.temperatureC == b.temperatureC && a.humidityPct == b.humidityPct && a.formula == b.formula
       && a.absorption == b.absorption;
