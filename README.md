@@ -13,7 +13,7 @@ It combines:
 
 ## Status
 
-**Version 1.0.1.** The plug-in builds as VST3, CLAP and a standalone app for Windows 10/11 (64-bit).
+**Version 1.1.0.** The plug-in builds as VST3, CLAP and a standalone app for Windows 10/11 (64-bit).
 
 * **Download:** the installer and the plug-in files are on the [Releases page](https://github.com/pemaceelectro-cmd/VibeReverb/releases).
 * **User guide:** [docs/USER_GUIDE.md](docs/USER_GUIDE.md).
@@ -62,7 +62,7 @@ The Windows installer is built with [Inno Setup 6](https://jrsoftware.org/isinfo
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" installer\VibeReverb.iss
 ```
 
-(or `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`, depending on how Inno Setup was installed). The result is `build/installer/VibeReverb-1.0.1-Setup.exe`.
+(or `C:\Program Files (x86)\Inno Setup 6\ISCC.exe`, depending on how Inno Setup was installed). The result is `build/installer/VibeReverb-1.1.0-Setup.exe`.
 
 ### Tests
 

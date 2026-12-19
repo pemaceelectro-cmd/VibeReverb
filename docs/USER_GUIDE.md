@@ -1,4 +1,4 @@
-# VibeReverb 1.0 user guide (1.0.1)
+# VibeReverb 1.1 user guide (1.1.0)
 
 VibeReverb by VibeOrgan is a reverb that models a real space. You describe the room, its materials, where the source and the listener stand and which microphones pick up the sound. VibeReverb then computes the early reflections from that geometry and a late reverb tail whose decay matches the room, band by band. Everything can also be set by hand, for a purely musical reverb.
 
@@ -25,7 +25,7 @@ This guide follows the plug-in from top to bottom. The technical details and the
 
 ## 1. Installation
 
-**With the installer:** run `VibeReverb-1.0.1-Setup.exe` and choose the formats you want. The installer puts:
+**With the installer:** run `VibeReverb-1.1.0-Setup.exe` and choose the formats you want. The installer puts:
 
 * the VST3 in `C:\Program Files\Common Files\VST3\VibeReverb.vst3`;
 * the CLAP in `C:\Program Files\Common Files\CLAP\VibeReverb.clap`;

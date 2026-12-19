@@ -39,6 +39,8 @@ Some sources were not consulted in full but are cited for the method they introd
 | First-order all-pass fractional delay for modulated lines | `src/dsp/Fdn.h` | Laakso et al. 1996 [19]; Dattorro 1997 [18] |
 | Cubic (and, for very short delays, linear) interpolation for gliding delays: early taps, pre-delay | `src/dsp/DelayLine.h` | Laakso et al. 1996 [19] |
 | Decorrelated FDN outputs from sign patterns (Walsh functions) | `src/dsp/Fdn.cpp` | Walsh 1923 [20] (orthogonal sign sequences); Jot [14] |
+| Time-varying feedback matrix: slow plane rotations between pairs of lines, before the Householder matrix (1.1) | `src/dsp/Fdn.cpp` | Schlecht & Habets 2015 [44] |
+| Schroeder all-pass in each FDN line, inside the feedback loop (1.1) | `src/dsp/Fdn.cpp` | Schroeder 1962 [17]; Gardner 1992 [45]; Dattorro 1997 [18] |
 | Late level and start time from the room (diffuse-field energy, mixing time) | `src/dsp/ReverbEngine.cpp` | Kuttruff [4] (diffuse-field energy density) |
 | Click-free changes: parameter smoothing and crossfades of structural changes | `src/dsp/ReverbEngine.cpp`, `src/dsp/Smoother.h` | Standard practice (one-pole smoothing, equal-power crossfade) |
 
@@ -141,3 +143,5 @@ Links: a DOI where the work has one (it leads to the publisher's page), the AES 
 41. F. Martellotta, "Understanding the acoustics of Papal Basilicas in Rome by means of a coupled-volumes approach", *Journal of Sound and Vibration* 382, 2016. [doi:10.1016/j.jsv.2016.07.007](https://doi.org/10.1016/j.jsv.2016.07.007)
 42. S. Girón, L. Álvarez-Morales, M. Galindo & T. Zamarreño, "Acoustic evaluation of the cathedrals of Murcia and Toledo, Spain", Proceedings of the Institute of Acoustics.
 43. E. Alberdi, M. Galindo, Á. L. León-Rodríguez & J. León, "Acoustics in Baroque Catholic Church Spaces", *Acoustics* 6(4), 2024. [doi:10.3390/acoustics6040051](https://doi.org/10.3390/acoustics6040051)
+44. S. J. Schlecht & E. A. P. Habets, "Time-varying feedback matrices in feedback delay networks and their application in artificial reverberation", *J. Acoust. Soc. Am.* 138(3), 2015.
+45. W. G. Gardner, "A realtime multichannel room simulator", *J. Acoust. Soc. Am.* 92(4), 1992 (abstract, 124th ASA meeting).
