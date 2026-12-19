@@ -117,6 +117,10 @@ enum EParams
   kMatrixRate,        // Hz, rotation rate
   kLineDiffusion,     // %, all-pass gain in each FDN line (100 % = Fdn::kMaxLineAllpassGain)
 
+  // --- Source orientation (1.2) ---
+  kSourceYaw,         // degrees, 0 = facing the back of the room, positive = turned clockwise (seen from above)
+  kSourceDirectivity, // %, 0 = omnidirectional, 100 = cardioid
+
   kNumParams
 };
 

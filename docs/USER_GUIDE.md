@@ -67,7 +67,7 @@ The plan view shows the room from above, with the **source** (S) and the **liste
 **On the plan:**
 
 * Drag the source or the listener to move them.
-* Ctrl+drag the listener, or use the mouse wheel over it, to turn it.
+* Ctrl+drag the source or the listener, or use the mouse wheel over it, to turn it. The arrow in front of the source grows with its directivity; it is dotted when the source is omnidirectional (its angle then has no effect).
 * Drag the right or bottom side of the room to change its width or length.
 * The thin lines are the first-order reflections from the walls.
 
@@ -84,6 +84,8 @@ The plan view shows the room from above, with the **source** (S) and the **liste
 Every shape fits inside the width × length box, so the box handles still resize it. In an L- or cross-shaped room, the walls hide the reflections they block. *Height* is the height of the walls; *Vault rise* adds a barrel vault or a dome above them, which adds volume and ceiling surface.
 
 **Source and listener.** X runs across the room, Y along it, from the front-left corner. *Stereo width* spreads a stereo source over that width (the left and right channels are two sources). *Facing* turns the listener (0° faces the front).
+
+The source has its own *Facing* (0° faces the back of the room, towards the audience) and a *Directivity*: 0 % is omnidirectional (as in earlier versions), 100 % is cardioid, silent behind. A directional source facing the listener sounds closer and drier; turned away, its direct sound drops and the reflections from the walls behind it come forward. A directional source also sends less energy into the late reverb, as a real one does. A stereo source's left and right turn with it.
 
 **Air.** Temperature and humidity set the speed of sound and the absorption of high frequencies by the air (ISO 9613-1). Dry, warm air absorbs more treble in large rooms.
 

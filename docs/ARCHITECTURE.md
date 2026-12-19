@@ -132,6 +132,16 @@ The plan view shows the resulting RT60 curve live. The Decay tab shows the curve
 * **Smoothness.** When the room, the source or the listener moves, the tap delays glide (rate-limited, ≤ 1 sample/sample) and gains are ramped. A large jump crossfades between two tap sets over 30 ms.
 * An optional **early diffusion** control blurs each tap into a short all-pass cluster. It imitates surface scattering, which the pure image-source model lacks.
 
+### 4.5 Source orientation and directivity (1.2)
+
+* The source has a **heading** on the plan (*Source angle*, 0° = facing the back of the room, positive = clockwise seen from above, like the listener) and a **directivity** from 0 % (omni) to 100 % (cardioid). The pattern is the first-order one of the microphones, `g(θ) = p + (1 − p)·cos θ` with `p = 1 − directivity / 2`, equal to 1 on the axis.
+* **Direct path and image sources.** Each path is weighted by the source's gain in the direction it leaves the source. For an image, the source's heading is mirrored by the same surfaces as its position (`ImageSource::facing`: per-axis sign flips in a shoebox, the linear part of each wall mirror on a polygon plan, a vertical flip for one ceiling or floor bounce). Since mirrors are orthogonal, the gain seen from the image towards the listener is exactly the gain along the first leg of the real reflected path. Binaural head taps use the same gains.
+* **Late reverb.** The diffuse field is fed by the source's total power: a pattern with unit on-axis gain radiates `p² + (1 − p)²/3` of an omni's power (1/3 for a cardioid), so the late level is scaled by its square root (Hopkins & Stryker). Turning a directional source away from the listener therefore lowers the direct sound and the reflections behind the listener, while the tail level stays the same.
+* **Normalized mode** (*Spatialization* below 100 %) ignores the directivity when it sets the common gain: it normalizes as for an omni source, so a source turned away gets quieter instead of the whole reverb being raised to compensate.
+* **Stereo source.** The left and right sources stay across the source's heading (left and right as seen from the audience) and turn with it.
+* The pattern is **broadband**, the same at every frequency. Real instruments are more directive at high frequencies; a frequency-dependent pattern would need a second read of each tap (split source signal) and is left for later.
+* Changes go through the usual tap gain ramps and the smoothed late gain: rotating or automating the source does not click.
+
 ---
 
 ## 5. Late reverb: FDN (`src/dsp/fdn`)
@@ -251,7 +261,7 @@ A *continuous* option exposes p directly. An optional high-frequency narrowing o
 |---|---|
 | Global | Mix (dry/wet balance; Dry and Wet levels before 1.0), Early/Late balance, Pre-delay, Input gain, Output gain, Mix lock, Spatialization amount, Dry bypass, Include direct path in wet (≈ 10) |
 | Room | Shape, Width, Length, Height, Size scale, polygon vertices (16 × X, Y), church template parameters, Temperature, Humidity (≈ 45) |
-| Positions | Source X/Y/Z/Width, Listener X/Y/Z/Yaw (8) |
+| Positions | Source X/Y/Z/Width, Source angle and directivity (1.2), Listener X/Y/Z/Yaw (10) |
 | Materials | Wall / Ceiling / Floor material and 12 absorption values each, Early diffusion (≈ 40) |
 | Decay | Decay mode, Global decay multiplier, band layout, 12 band frequencies, 12 manual RT60 values, 12 hybrid trims (≈ 39) |
 | Engine | FDN order, Matrix type, Diffusion, Modulation rate and depth, Mixing time, Tone correction, Include direct path (≈ 8) |

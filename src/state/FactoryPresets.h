@@ -116,6 +116,7 @@ inline std::vector<std::pair<int, double>> FactoryPresetValues(int index)
     { kTemperature, 20. }, { kHumidity, 50. },
     { kSourceX, s.srcX }, { kSourceY, s.srcY }, { kSourceZ, s.srcZ }, { kSourceWidth, s.srcWidth },
     { kListenerX, s.lisX }, { kListenerY, s.lisY }, { kListenerZ, s.lisZ }, { kListenerYaw, 0. },
+    { kSourceYaw, 0. }, { kSourceDirectivity, 0. },
     { kPreDelay, s.preDelayMs }, { kEarlyLevel, 0. }, { kLateLevel, 0. },
   };
   for (int k = 0; k < dsp::kNumDecayBands; k++)

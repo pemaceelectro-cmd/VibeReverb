@@ -108,6 +108,8 @@ vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
   r.scale = value(vr::kSize);
   r.source = { value(vr::kSourceX), value(vr::kSourceY), value(vr::kSourceZ) };
   r.sourceWidth = value(vr::kSourceWidth);
+  r.sourceYawDeg = value(vr::kSourceYaw);
+  r.sourceDirectivity = value(vr::kSourceDirectivity) / 100.;
   r.listener = { value(vr::kListenerX), value(vr::kListenerY), value(vr::kListenerZ) };
   r.listenerYawDeg = value(vr::kListenerYaw);
   r.temperatureC = value(vr::kTemperature);
@@ -957,7 +959,8 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     auto& page = mPages[kRoomPage];
     static constexpr float kPanelW = 2.f * 164.f + 16.f;
     static const int planParams[PlanView::kNumVals] = {
-      vr::kRoomWidth, vr::kRoomLength, vr::kSourceX, vr::kSourceY, vr::kSourceWidth, vr::kListenerX, vr::kListenerY, vr::kListenerYaw
+      vr::kRoomWidth, vr::kRoomLength, vr::kSourceX, vr::kSourceY, vr::kSourceWidth, vr::kListenerX, vr::kListenerY, vr::kListenerYaw,
+      vr::kSourceYaw, vr::kSourceDirectivity
     };
     auto* plan = new PlanView(IRECT(), planParams, [this]() { return RoomSummary(); });
     plan->SetArrayFunc([this]() { return CurrentMicArray(true); });
@@ -1069,11 +1072,17 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     labelledField(page, "Along (Y)", vr::kSourceY, at(1, 2));
     labelledField(page, "Height", vr::kSourceZ, at(1, 3));
     labelledField(page, "Stereo width", vr::kSourceWidth, at(1, 4));
-    sectionTitle(page, "Listener", at(1, 5));
-    labelledField(page, "Across (X)", vr::kListenerX, at(1, 6));
-    labelledField(page, "Along (Y)", vr::kListenerY, at(1, 7));
-    labelledField(page, "Height", vr::kListenerZ, at(1, 8));
-    labelledField(page, "Facing", vr::kListenerYaw, at(1, 9));
+    labelledField(page, "Facing", vr::kSourceYaw, at(1, 5));
+    page.back()->SetTooltip("Source direction in degrees: 0 faces the back of the room (the audience), positive values turn "
+                            "clockwise on the plan. The left and right sources turn with it. Heard with some directivity only");
+    labelledField(page, "Directivity", vr::kSourceDirectivity, at(1, 6));
+    page.back()->SetTooltip("0 % = omnidirectional (the angle has no effect), 100 % = cardioid: silent behind. "
+                            "A directional source also feeds less energy into the late reverb");
+    sectionTitle(page, "Listener", at(1, 7));
+    labelledField(page, "Across (X)", vr::kListenerX, at(1, 8));
+    labelledField(page, "Along (Y)", vr::kListenerY, at(1, 9));
+    labelledField(page, "Height", vr::kListenerZ, at(1, 10));
+    labelledField(page, "Facing", vr::kListenerYaw, at(1, 11));
     page.back()->SetTooltip("Listener direction in degrees: 0 faces the front of the room, positive values turn to the right");
   }
 

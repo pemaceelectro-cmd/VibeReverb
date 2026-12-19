@@ -128,6 +128,13 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
     stereoSource ? g.sourceR : g.sourceCentre,
   };
   const int nSources = stereoSource ? 2 : 1;
+  // Directivity of the source(s): gain towards a receiver, seen from the source or
+  // from an image (whose heading is mirrored); the left and right sources share it.
+  const double pattern = g.sourcePattern;
+  auto emitted = [pattern](const Vec3& facing, const Vec3& arrivalDir) {
+    // arrivalDir points from the receiver to the (image) source: the sound leaves along -arrivalDir.
+    return SourceGain(facing, pattern, arrivalDir * -1.);
+  };
 
   // Common propagation, removed in normalized mode (spatialization 0):
   // * delay: the shortest direct path to a capsule;
@@ -144,6 +151,8 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
       const double dist = std::max(0.05, toSource.Length());
       const Vec3 dir = toSource * (1. / dist);
       d0 = std::min(d0, std::max(0.05, caps[k].PathFrom(dist, dir)));
+      // The source's directivity is left out: turning a directional source away must
+      // lower its direct sound, not raise everything else to compensate.
       const double gain = std::abs(caps[k].GainFor(dir)) / dist;
       // Level at low frequency: the head-shadow low-pass passes it whole.
       for (int o = 0; o < spatial::kNumOutputs; o++)
@@ -188,7 +197,8 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
       const double dist = std::max(0.05, toSource.Length());
       const Vec3 dir = toSource * (1. / dist);
       const bool live = used && k < nCaps;
-      setTap(mDirectTaps[s][k], caps[k].PathFrom(dist, dir), live ? info.commonGain * caps[k].GainFor(dir) / dist : 0., 0.f);
+      const double source = emitted(g.sourceFacing, dir);
+      setTap(mDirectTaps[s][k], caps[k].PathFrom(dist, dir), live ? info.commonGain * source * caps[k].GainFor(dir) / dist : 0., 0.f);
       if (live)
       {
         directDistSum += dist;
@@ -196,7 +206,7 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
       }
     }
 
-    const ImageList list = ComputeImages(g, sources[s], g.listener);
+    const ImageList list = ComputeImages(g, sources[s], g.listener, g.sourceFacing);
     int slotOf[acoustics::kMaxImages];
     AssignSlots(s, list, slotOf);
     bool slotUsed[acoustics::kMaxImages] = {};
@@ -235,7 +245,8 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
         if (snap)
           tap.cls = tap.nextCls;
         tap.capsule = k;
-        setTap(tap, caps[k].PathFrom(dist, dir), live ? info.commonGain * caps[k].GainFor(dir) / dist : 0., 1.f);
+        const double source = emitted(img.facing, dir);
+        setTap(tap, caps[k].PathFrom(dist, dir), live ? info.commonGain * source * caps[k].GainFor(dir) / dist : 0., 1.f);
         if (live)
         {
           classDist[img.reflectionClass] += dist;
@@ -260,7 +271,7 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
     const double torso = mics.torsoEcho ? kShoulderReflection : 0.;
     for (int s = 0; s < kNumSources; s++)
     {
-      const ImageList list = ComputeImages(g, sources[s], g.listener);
+      const ImageList list = ComputeImages(g, sources[s], g.listener, g.sourceFacing);
       const auto& images = list.images;
       // Head source 0: the direct sound; 1..6: the first six first-order images.
       int imageOf[kHeadSources] = { -1, -1, -1, -1, -1, -1, -1 };
@@ -276,6 +287,8 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
         const Vec3 toPos = pos - g.listener;
         const double dist = std::max(0.05, toPos.Length());
         const Vec3 dir = toPos * (1. / dist);
+        const Vec3 facing = isDirect ? g.sourceFacing : (imageOf[h] >= 0 ? images[imageOf[h]].facing : g.sourceFacing);
+        const double source = emitted(facing, dir);
         const double phi = std::asin(std::clamp(dir.z, -1., 1.)) * kDeg;
         double theta = std::atan2(dir.Dot(right), dir.Dot(front)) * kDeg;
         if (theta > 90.) theta = 180. - theta;
@@ -285,7 +298,7 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
           const Capsule& low = caps[std::min(2 * ear, kMaxCapsules - 1)];
           const Capsule& high = caps[std::min(2 * ear + 1, kMaxCapsules - 1)];
           const double path = used ? low.PathFrom(dist, dir) : dist;
-          const double g0 = used ? info.commonGain / dist : 0.;
+          const double g0 = used ? info.commonGain * source / dist : 0.;
           const double alpha = used ? high.GainFor(dir) : 0.;
           Tap* taps = &mHeadTaps[s][(h * 2 + ear) * kHeadTapsPerEar];
           const float minDelay = isDirect ? 0.f : 1.f;

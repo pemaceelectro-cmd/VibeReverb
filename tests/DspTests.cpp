@@ -1937,3 +1937,180 @@ TEST_CASE("Line all-passes: denser start of the tail, no click on a gain change"
     CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
   }
 }
+
+TEST_CASE("Source orientation: mirrored headings and the stereo pair")
+{
+  using namespace vr::acoustics;
+  RoomSettings room;
+  room.width = 12.; room.length = 18.; room.height = 6.;
+  room.source = { 4., 5., 1.5 };
+  room.listener = { 7., 12., 1.2 };
+  room.sourceYawDeg = 35.;
+  room.sourceDirectivity = 1.;
+  room.sourceWidth = 2.;
+
+  // The stereo pair turns with the source: at 90 degrees the source faces -x and
+  // its left source is towards the front of the room (-y).
+  {
+    RoomSettings r = room;
+    r.sourceYawDeg = 90.;
+    const RoomGeometry g = MakeGeometry(r);
+    CHECK_MSG(std::abs(g.sourceFacing.x + 1.) < 1e-9 && std::abs(g.sourceFacing.y) < 1e-9, "facing %g %g", g.sourceFacing.x, g.sourceFacing.y);
+    CHECK_MSG(std::abs(g.sourceL.y - (r.source.y - 1.)) < 1e-9 && std::abs(g.sourceL.x - r.source.x) < 1e-9, "left source %g %g", g.sourceL.x, g.sourceL.y);
+    CHECK(std::abs(g.sourceR.y - (r.source.y + 1.)) < 1e-9);
+    r.sourceYawDeg = 0.;
+    const RoomGeometry g0 = MakeGeometry(r);
+    CHECK(std::abs(g0.sourceL.x - (r.source.x - 1.)) < 1e-9 && std::abs(g0.sourceL.y - r.source.y) < 1e-9);
+  }
+
+  // For every first-order image, the pattern gain seen from the image towards the
+  // listener equals the gain of the real source along the first leg of the path.
+  auto checkFirstOrder = [](const RoomGeometry& g, const char* name) {
+    const ImageList list = ComputeImages(g, g.sourceCentre, g.listener, g.sourceFacing);
+    int checked = 0;
+    double worst = 0.;
+    for (int i = 0; i < list.count; i++)
+    {
+      const ImageSource& img = list.images[i];
+      CHECK_MSG(std::abs(img.facing.Length() - 1.) < 1e-9, "%s: image heading not unit", name);
+      if (img.order != 1)
+        continue;
+      // The mirror plane is the perpendicular bisector of the source and its image.
+      const Vec3 n = (img.position - g.sourceCentre) * (1. / (img.position - g.sourceCentre).Length());
+      const Vec3 m = (img.position + g.sourceCentre) * 0.5;
+      const Vec3 li = img.position - g.listener;
+      const double t = (m - g.listener).Dot(n) / li.Dot(n);
+      const Vec3 hit = g.listener + li * t;
+      const Vec3 leg = (hit - g.sourceCentre) * (1. / (hit - g.sourceCentre).Length());
+      const Vec3 fromImage = (g.listener - img.position) * (1. / (g.listener - img.position).Length());
+      const double real = SourceGain(g.sourceFacing, g.sourcePattern, leg);
+      const double seen = SourceGain(img.facing, g.sourcePattern, fromImage);
+      worst = std::max(worst, std::abs(real - seen));
+      checked++;
+    }
+    std::printf("     %s: %d first-order images, largest gain difference %.2e\n", name, checked, worst);
+    CHECK_MSG(checked >= 5 && worst < 1e-9, "%s: %d images, difference %g", name, checked, worst);
+  };
+  const RoomGeometry box = MakeGeometry(room);
+  checkFirstOrder(box, "shoebox");
+
+  // A rectangular polygon gives the same headings as the shoebox, image by image.
+  RoomSettings polyRoom = room;
+  polyRoom.shape.shape = RoomShape::Polygon;
+  polyRoom.shape.polygonCount = 4;
+  const double rect[8] = { 0., 0., 1., 0., 1., 1., 0., 1. };
+  for (int i = 0; i < 8; i++)
+    polyRoom.shape.polygon[i] = rect[i];
+  const RoomGeometry poly = MakeGeometry(polyRoom);
+  const ImageList a = ComputeImages(box, box.sourceCentre, box.listener, box.sourceFacing);
+  const ImageList b = ComputeImages(poly, poly.sourceCentre, poly.listener, poly.sourceFacing);
+  int matched = 0;
+  for (int i = 0; i < a.count; i++)
+    for (int j = 0; j < b.count; j++)
+      if ((a.images[i].position - b.images[j].position).Length() < 1e-6 && (a.images[i].facing - b.images[j].facing).Length() < 1e-9)
+      {
+        matched++;
+        break;
+      }
+  CHECK_MSG(matched == 24, "%d of 24 image headings match", matched);
+
+  // A slanted wall: a free pentagon (the heading is mirrored by an oblique wall).
+  RoomSettings slanted = room;
+  slanted.shape.shape = RoomShape::Polygon;
+  slanted.shape.polygonCount = 5;
+  const double penta[10] = { 0., 0., 0.8, 0., 1., 0.45, 1., 1., 0., 1. };
+  for (int i = 0; i < 10; i++)
+    slanted.shape.polygon[i] = penta[i];
+  checkFirstOrder(MakeGeometry(slanted), "pentagon");
+}
+
+TEST_CASE("Source directivity: direct sound follows the pattern, late level the radiated power")
+{
+  using namespace vr::spatial;
+  // Omni microphones 10 m in front of the source (DrySettings), fully spatialized.
+  auto settings = [](double yaw, double directivity) {
+    ReverbSettings s = DrySettings(1., ArrayType::AB);
+    s.mics.pattern = 1.;
+    s.mics.spacingM = 0.01; // the two capsules nearly at the listening point
+    s.room.sourceYawDeg = yaw;
+    s.room.sourceDirectivity = directivity;
+    return s;
+  };
+  auto directLevel = [](const ReverbSettings& s) {
+    std::vector<float> l, r;
+    RenderDry(s, 4096, l, r);
+    double area = 0.;
+    for (float v : l) area += v;
+    return area;
+  };
+  const double omni = directLevel(settings(0., 0.));
+  const double facing = directLevel(settings(0., 1.));
+  const double side = directLevel(settings(90., 1.));
+  const double behind = directLevel(settings(180., 1.));
+  const double halfDir = directLevel(settings(180., 0.5)); // p = 0.75: 0.5 behind
+  std::printf("     cardioid source: facing %+.2f dB, side %+.2f dB, behind %+.1f dB; 50 %% behind %+.2f dB\n",
+              20. * std::log10(facing / omni), 20. * std::log10(side / omni), 20. * std::log10(std::max(1e-9, std::abs(behind)) / omni),
+              20. * std::log10(halfDir / omni));
+  CHECK_MSG(std::abs(facing / omni - 1.) < 1e-3, "on axis %.4f", facing / omni);
+  CHECK_MSG(std::abs(side / omni - 0.5) < 2e-3, "side %.4f", side / omni);
+  CHECK_MSG(std::abs(behind / omni) < 1e-3, "behind %.5f", behind / omni);
+  CHECK_MSG(std::abs(halfDir / omni - 0.5) < 1e-3, "50 %% behind %.4f", halfDir / omni);
+
+  // Late field: power p^2 + (1 - p)^2 / 3 of an omni's (1/3 for a cardioid), whatever the angle.
+  auto lateEnergy = [&](double yaw, double directivity) {
+    ReverbSettings s = settings(yaw, directivity);
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.SetPartsEnabled(false, true);
+    engine.Prepare(48000.);
+    std::vector<float> l, r;
+    RenderImpulseResponse(engine, 48000, l, r);
+    double e = 0.;
+    for (float v : l) e += v * v;
+    return e;
+  };
+  const double e0 = lateEnergy(0., 0.);
+  const double ratio = lateEnergy(0., 1.) / e0;
+  const double turned = lateEnergy(140., 1.) / e0;
+  std::printf("     late energy of a cardioid source: %.3f of an omni's (expected 0.333), turned %.3f\n", ratio, turned);
+  CHECK_MSG(std::abs(ratio - 1. / 3.) < 0.01, "late energy ratio %.3f", ratio);
+  CHECK_MSG(std::abs(turned - ratio) < 1e-6, "late energy depends on the angle: %.4f / %.4f", turned, ratio);
+}
+
+TEST_CASE("Source orientation: turning the source while audio plays makes no click")
+{
+  // Default spatialization (normalized level): a source turned away must not raise the
+  // common gain, which would also blow up the reverb.
+  constexpr double fs = 48000.;
+  ReverbSettings s;
+  s.room.sourceDirectivity = 1.;
+  for (bool binaural : { false, true })
+  {
+    s.mics.format = binaural ? vr::spatial::OutputFormat::Binaural : vr::spatial::OutputFormat::Stereo;
+    s.room.sourceYawDeg = 0.;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const int block = 64;
+    std::vector<float> inL(block), inR(block), outL(block), outR(block), dryL(block), dryR(block), all;
+    double phase = 0.;
+    for (int b = 0; b < 900; b++)
+    {
+      // A continuous turn (automation), then a jump of 180 degrees, then a directivity jump.
+      if (b >= 100 && b < 400) { s.room.sourceYawDeg = -180. + 360. * (b - 100) / 300.; engine.SetSettings(s); }
+      if (b == 550) { s.room.sourceYawDeg = 0.; engine.SetSettings(s); }
+      if (b == 700) { s.room.sourceDirectivity = 0.; engine.SetSettings(s); }
+      for (int i = 0; i < block; i++)
+      {
+        inL[i] = inR[i] = static_cast<float>(0.5 * std::sin(phase));
+        phase += 2. * 3.14159265358979 * 220. / fs;
+      }
+      engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), dryL.data(), dryR.data(), block);
+      for (int i = 0; i < block; i++)
+        all.push_back(outL[i] + dryL[i]);
+    }
+    const double d2 = MaxSecondDifference(all, 21 * block);
+    std::printf("     %s: largest second difference %.4f\n", binaural ? "binaural" : "stereo", d2);
+    CHECK_MSG(d2 < 0.03, "%s: second difference %.4f", binaural ? "binaural" : "stereo", d2);
+  }
+}

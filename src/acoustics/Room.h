@@ -42,6 +42,12 @@ struct RoomSettings
 
   Vec3 source { 10., 6., 1.6 };
   double sourceWidth = 2.; // distance between the left and right sources (stereo input)
+  // Orientation of the source on the plan: 0 = facing the back of the room (the
+  // audience), positive = turned clockwise seen from above, like the listener.
+  // The left and right sources of a stereo input turn with it.
+  double sourceYawDeg = 0.;
+  // 0 = omnidirectional, 1 = cardioid (see SourceGain below).
+  double sourceDirectivity = 0.;
   Vec3 listener { 10., 18., 1.2 };
   double listenerYawDeg = 0.; // 0 = facing the front of the room
 
@@ -66,6 +72,8 @@ struct RoomGeometry
   RoomShape shape = RoomShape::Shoebox;
   Plan plan;
   Vec3 sourceL, sourceR, sourceCentre; // stereo sources and their centre
+  Vec3 sourceFacing { 0., 1., 0. };    // unit vector, horizontal: where the source points
+  double sourcePattern = 1.;           // p of SourceGain: 1 omni ... 0.5 cardioid
   Vec3 listener;
   double yawDeg = 0.;
   double volume = 1., wallArea = 1., ceilingArea = 1., floorArea = 1.;
@@ -78,6 +86,31 @@ struct RoomGeometry
   /** Mean free path 4V/S (Kosten), in metres. */
   double MeanFreePath() const { return 4. * Volume() / TotalArea(); }
 };
+
+/** Heading of the source on the plan: yaw 0 faces the back of the room (+y). */
+inline Vec3 SourceHeading(double yawDeg) { return HeadingVector(yawDeg + 180.); }
+
+/** Pattern p of a source directivity (0 omni ... 1 cardioid). */
+inline double SourcePatternOf(double directivity) { return 1. - 0.5 * std::clamp(directivity, 0., 1.); }
+
+/**
+ * Gain of a directional source in a direction (unit vector, from the source
+ * towards the receiver), for a source facing `facing`: the first-order pattern
+ *     g(theta) = p + (1 - p) cos(theta),   p from 1 (omni) to 0.5 (cardioid),
+ * 1 on the axis. Broadband: the same at every frequency (docs/ARCHITECTURE.md, section 4.5).
+ * For an image source, `facing` is the mirrored heading (ImageSource::facing).
+ */
+inline double SourceGain(const Vec3& facing, double pattern, const Vec3& emission)
+{
+  return pattern + (1. - pattern) * facing.Dot(emission);
+}
+
+/**
+ * Power radiated by a pattern relative to an omni of the same on-axis level: the
+ * mean of g^2 over the sphere, p^2 + (1 - p)^2 / 3 (1 for omni, 1/3 for cardioid).
+ * The diffuse (late) field scales with it.
+ */
+inline double SourcePowerFactor(double pattern) { return pattern * pattern + (1. - pattern) * (1. - pattern) / 3.; }
 
 /** Clamps a point inside the box, `margin` metres from the surfaces when possible. */
 inline Vec3 ClampInside(const Vec3& p, double w, double l, double h, double margin = 0.05)
@@ -138,11 +171,16 @@ inline RoomGeometry MakeGeometry(const RoomSettings& s)
     return q;
   };
   const Vec3 centre = place(s.source * k);
-  // The stereo sources sit left and right of the centre, across the room width.
+  // The stereo sources sit left and right of the centre, across the room width
+  // when the source faces the back of the room, and turn with it: left and right
+  // as seen from the audience.
   const double half = 0.5 * std::max(0., s.sourceWidth) * k;
+  const Vec3 across = HeadingVector(s.sourceYawDeg + 90.); // +x at yaw 0
   g.sourceCentre = centre;
-  g.sourceL = place(centre + Vec3 { -half, 0., 0. });
-  g.sourceR = place(centre + Vec3 { half, 0., 0. });
+  g.sourceL = place(centre - across * half);
+  g.sourceR = place(centre + across * half);
+  g.sourceFacing = SourceHeading(s.sourceYawDeg);
+  g.sourcePattern = SourcePatternOf(s.sourceDirectivity);
   g.listener = place(s.listener * k);
   g.yawDeg = s.listenerYawDeg;
   return g;

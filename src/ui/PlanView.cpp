@@ -35,7 +35,7 @@ PlanView::PlanView(const IRECT& bounds, const int (&params)[kNumVals], std::func
   SetNVals(kNumVals);
   for (int v = 0; v < kNumVals; v++)
     SetParamIdx(params[v], v);
-  SetTooltip("Drag the source (S) or the listener. Ctrl+drag the listener to turn it, or use the mouse wheel. "
+  SetTooltip("Drag the source (S) or the listener. Ctrl+drag either to turn it, or use the mouse wheel over it. "
              "Drag the right or bottom side of the box to resize the room. Polygon: drag a corner, double-click a wall "
              "to add a corner, double-click a corner to remove it.");
 }
@@ -261,25 +261,50 @@ void PlanView::Draw(IGraphics& g)
 
   // First-order wall reflections while the source or the listener is active.
   const bool showRays = mHover == Target::Source || mHover == Target::Listener || mDrag == Target::Source
-                     || mDrag == Target::Listener || mDrag == Target::ListenerAngle;
+                     || mDrag == Target::SourceAngle || mDrag == Target::Listener || mDrag == Target::ListenerAngle;
   if (showRays)
     DrawReflections(g);
 
-  // Source: centre marker, plus the left and right sources of a stereo input.
+  // Source: centre marker, its direction, plus the left and right sources of a
+  // stereo input (across its direction, as the engine places them).
   const acoustics::Vec2 srcShown = Shown(Val(kSrcX), Val(kSrcY));
   const double sx = srcShown.x, sy = srcShown.y;
   const double half = 0.5 * Val(kSrcWidth);
   const float scx = PX(sx), scy = PY(sy);
+  const float srcYaw = static_cast<float>(Val(kSrcYaw));
+  const Dir sf = Heading(srcYaw + 180.f);     // facing: yaw 0 = towards the back of the room
+  const Dir across = Heading(srcYaw + 90.f);  // from L to R
   if (half > 0.)
   {
-    const float lx = PX(std::clamp(sx - half, 0., w)), rx = PX(std::clamp(sx + half, 0., w));
-    g.DrawLine(th::kTextSecondary, lx, scy, rx, scy, nullptr, 1.f);
-    g.FillCircle(th::kTextSecondary, lx, scy, 3.f);
-    g.FillCircle(th::kTextSecondary, rx, scy, 3.f);
-    g.DrawText(th::Label().WithSize(11.f), "L", IRECT(lx - 8.f, scy + 4.f, lx + 8.f, scy + 18.f));
-    g.DrawText(th::Label().WithSize(11.f), "R", IRECT(rx - 8.f, scy + 4.f, rx + 8.f, scy + 18.f));
+    const acoustics::Vec2 l = Shown(sx - across.x * half, sy - across.y * half);
+    const acoustics::Vec2 r = Shown(sx + across.x * half, sy + across.y * half);
+    const float lx = PX(l.x), ly = PY(l.y), rx = PX(r.x), ry = PY(r.y);
+    g.DrawLine(th::kTextSecondary, lx, ly, rx, ry, nullptr, 1.f);
+    g.FillCircle(th::kTextSecondary, lx, ly, 3.f);
+    g.FillCircle(th::kTextSecondary, rx, ry, 3.f);
+    // Labels on the side the source points to (below the pair at 0 degrees).
+    const float ox = sf.x * 11.f, oy = sf.y * 11.f;
+    g.DrawText(th::Label().WithSize(11.f), "L", IRECT(lx + ox - 8.f, ly + oy - 7.f, lx + ox + 8.f, ly + oy + 7.f));
+    g.DrawText(th::Label().WithSize(11.f), "R", IRECT(rx + ox - 8.f, ry + oy - 7.f, rx + ox + 8.f, ry + oy + 7.f));
   }
-  const bool srcActive = mHover == Target::Source || mDrag == Target::Source;
+  const bool srcActive = mHover == Target::Source || mDrag == Target::Source || mDrag == Target::SourceAngle;
+  {
+    // Direction arrow: longer with more directivity, dotted when omni (the angle is then not heard).
+    const float dirAmount = static_cast<float>(std::clamp(Val(kSrcDir) / 100., 0., 1.));
+    const float r0 = kSourceRadius + 3.f, len = 8.f + 14.f * dirAmount;
+    const float x0 = scx + sf.x * r0, y0 = scy + sf.y * r0, x1 = scx + sf.x * (r0 + len), y1 = scy + sf.y * (r0 + len);
+    if (dirAmount > 0.f)
+    {
+      g.DrawLine(th::kAccent, x0, y0, x1, y1, nullptr, 2.f);
+      const Dir a = Heading(srcYaw + 180.f + 150.f), b = Heading(srcYaw + 180.f - 150.f);
+      g.DrawLine(th::kAccent, x1, y1, x1 + a.x * 5.f, y1 + a.y * 5.f, nullptr, 2.f);
+      g.DrawLine(th::kAccent, x1, y1, x1 + b.x * 5.f, y1 + b.y * 5.f, nullptr, 2.f);
+    }
+    else
+    {
+      g.DrawDottedLine(th::kAccent, x0, y0, x1, y1, nullptr, 1.f, 2.f);
+    }
+  }
   g.FillCircle(srcActive ? th::kAccentSoft : th::kPanel, scx, scy, kSourceRadius + 3.f);
   g.DrawCircle(th::kAccent, scx, scy, kSourceRadius + 3.f, nullptr, 1.5f);
   g.DrawText(th::Value().WithFGColor(th::kAccent), "S", IRECT(scx - 8.f, scy - 8.f, scx + 8.f, scy + 8.f));
@@ -350,8 +375,17 @@ void PlanView::OnMouseDown(float x, float y, const IMouseMod& mod)
   switch (mDrag)
   {
     case Target::Source:
-      mDragX = Val(kSrcX); mDragY = Val(kSrcY);
-      BeginGesture({ kSrcX, kSrcY });
+      if (mod.C)
+      {
+        mDrag = Target::SourceAngle;
+        BeginGesture({ kSrcYaw });
+        OnMouseDrag(x, y, 0.f, 0.f, mod);
+      }
+      else
+      {
+        mDragX = Val(kSrcX); mDragY = Val(kSrcY);
+        BeginGesture({ kSrcX, kSrcY });
+      }
       break;
     case Target::Listener:
       if (mod.C)
@@ -418,6 +452,16 @@ void PlanView::OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod
       SetVal(kLisX, mDragX);
       SetVal(kLisY, mDragY);
       break;
+    case Target::SourceAngle:
+    {
+      // Face the mouse; the source's yaw is measured from "down" (the back of the room).
+      const acoustics::Vec2 src = Shown(Val(kSrcX), Val(kSrcY));
+      const float px = PX(src.x), py = PY(src.y);
+      float deg = std::atan2(x - px, -(y - py)) * 180.f / kPi - 180.f;
+      if (deg < -180.f) deg += 360.f;
+      SetVal(kSrcYaw, std::round(deg));
+      break;
+    }
     case Target::ListenerAngle:
     {
       // Face the mouse: heading measured clockwise from "up".
@@ -452,13 +496,15 @@ void PlanView::OnMouseDrag(float x, float y, float dX, float dY, const IMouseMod
 void PlanView::OnMouseWheel(float x, float y, const IMouseMod& mod, float d)
 {
   ComputeMapping();
-  if (HitTest(x, y) != Target::Listener)
+  const Target t = HitTest(x, y);
+  if (t != Target::Listener && t != Target::Source)
     return;
-  double yaw = Val(kLisYaw) + d * (mod.S ? 1. : 5.);
+  const int v = t == Target::Listener ? kLisYaw : kSrcYaw;
+  double yaw = Val(v) + d * (mod.S ? 1. : 5.);
   if (yaw > 180.) yaw -= 360.;
   if (yaw < -180.) yaw += 360.;
-  BeginGesture({ kLisYaw });
-  SetVal(kLisYaw, yaw);
+  BeginGesture({ v });
+  SetVal(v, yaw);
   EndGesture();
 }
 
