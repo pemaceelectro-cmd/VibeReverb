@@ -3,11 +3,13 @@
 //
 // The listener's microphone capsules are drawn with their directions (spacing
 // enlarged so that it stays visible).
-// Linked to eight parameters: room width and length, source X/Y and width,
-// listener X/Y and angle.
+// Linked to ten parameters: room width and length, source X/Y, width, angle and
+// directivity, listener X/Y and angle.
 //   drag the source or the listener   -> moves it (Shift: fine)
-//   Ctrl + drag on the listener       -> turns it to face the mouse
-//   mouse wheel on the listener       -> turns it in 5 degree steps (Shift: 1)
+//   Ctrl + drag on the source or the listener -> turns it to face the mouse
+//   mouse wheel on the source or the listener -> turns it in 5 degree steps (Shift: 1)
+// The source's arrow grows with its directivity (a dotted stub when omni); its
+// left and right sources turn with it.
 //   drag the right or bottom edge     -> changes the room width or length
 // Room shapes (M7): the outline is the plan of the current shape inside the
 // width x length box. For a free polygon:
@@ -37,7 +39,7 @@ class PlanView final : public IControl
 {
 public:
   /** Order of the values (and of the parameter indices given to the constructor). */
-  enum EVal { kW = 0, kL, kSrcX, kSrcY, kSrcWidth, kLisX, kLisY, kLisYaw, kNumVals };
+  enum EVal { kW = 0, kL, kSrcX, kSrcY, kSrcWidth, kLisX, kLisY, kLisYaw, kSrcYaw, kSrcDir, kNumVals };
 
   /** params: the parameter index of each EVal, in order. info: text shown under the plan. */
   PlanView(const IRECT& bounds, const int (&params)[kNumVals], std::function<std::string()> info);
@@ -71,7 +73,7 @@ public:
   void OnMouseOut() override;
 
 private:
-  enum class Target { None, Source, Listener, ListenerAngle, EdgeRight, EdgeBottom, Corner };
+  enum class Target { None, Source, SourceAngle, Listener, ListenerAngle, EdgeRight, EdgeBottom, Corner };
 
   double Val(int v) const;
   void SetVal(int v, double value);

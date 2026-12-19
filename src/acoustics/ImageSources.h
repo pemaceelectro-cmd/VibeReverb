@@ -10,6 +10,10 @@
 // named after the surfaces it hit: W (wall), C (ceiling), F (floor), WW, WC, WF, CF.
 // The images are always listed in the same order, so an image keeps its index
 // when the room or the source moves (its delay can then glide smoothly).
+//
+// Each image also carries the source's heading mirrored by the same surfaces
+// (`facing`): the gain of a directional source towards a receiver, seen from the
+// image, is then its gain along the first leg of the real reflected path.
 #pragma once
 
 #include "acoustics/Room.h"
@@ -33,6 +37,7 @@ constexpr int kNumImages = 24; // 6 first-order + 18 second-order
 struct ImageSource
 {
   Vec3 position;
+  Vec3 facing; // the source's heading, mirrored like the position
   int order = 0;
   int reflectionClass = 0;
   int key = 0; // names the surfaces hit; the same image keeps its key when things move
@@ -47,8 +52,9 @@ struct ImageList
   int count = 0;
 };
 
-/** The 24 image sources of `source` in a w x l x h shoebox. */
-inline std::array<ImageSource, kNumImages> ComputeImageSources(const Vec3& source, double w, double l, double h)
+/** The 24 image sources of `source` (heading `facing`) in a w x l x h shoebox. */
+inline std::array<ImageSource, kNumImages> ComputeImageSources(const Vec3& source, double w, double l, double h,
+                                                               const Vec3& facing = {})
 {
   struct AxisImage { int m, q; };
   static constexpr AxisImage kAxis[6] = { { 0, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 }, { -1, 0 }, { -1, 1 } };
@@ -79,6 +85,8 @@ inline std::array<ImageSource, kNumImages> ComputeImageSources(const Vec3& sourc
         ImageSource& img = images[count];
         img.key = count++;
         img.position = { coord(ax, source.x, w), coord(ay, source.y, l), coord(az, source.z, h) };
+        // A direction is flipped along an axis by an odd number of mirrors (q = 1).
+        img.facing = { (1 - 2 * ax.q) * facing.x, (1 - 2 * ay.q) * facing.y, (1 - 2 * az.q) * facing.z };
         img.order = order;
         img.reflectionClass = cls;
       }
@@ -92,19 +100,19 @@ inline std::array<ImageSource, kNumImages> ComputeImageSources(const Vec3& sourc
  * valid plan images of a polygon combined with the floor and ceiling mirrors,
  * the kMaxImages closest to the listener (docs/ARCHITECTURE.md, section 4.1).
  */
-inline ImageList ComputeImages(const RoomGeometry& g, const Vec3& source, const Vec3& listener)
+inline ImageList ComputeImages(const RoomGeometry& g, const Vec3& source, const Vec3& listener, const Vec3& facing = {})
 {
   ImageList list;
   if (g.shape == RoomShape::Shoebox)
   {
-    const auto images = ComputeImageSources(source, g.w, g.l, g.h);
+    const auto images = ComputeImageSources(source, g.w, g.l, g.h, facing);
     for (const auto& img : images)
       list.images[list.count++] = img;
     return list;
   }
 
   std::array<PlanImage, 1 + 16 + 16 * 15> plan;
-  const int nPlan = ComputePlanImages(g.plan, { source.x, source.y }, { listener.x, listener.y }, plan);
+  const int nPlan = ComputePlanImages(g.plan, { source.x, source.y }, { listener.x, listener.y }, plan, { facing.x, facing.y });
   // Vertical variants: none, ceiling, floor, ceiling then floor, floor then ceiling.
   const double h = g.h, z = source.z;
   const double zs[5] = { z, 2. * h - z, -z, z - 2. * h, z + 2. * h };
@@ -126,6 +134,8 @@ inline ImageList ComputeImages(const RoomGeometry& g, const Vec3& source, const 
         continue;
       Candidate c;
       c.img.position = { plan[i].p.x, plan[i].p.y, zs[v] };
+      // One vertical mirror (ceiling or floor alone) flips the vertical component.
+      c.img.facing = { plan[i].h.x, plan[i].h.y, (v == 1 || v == 2) ? -facing.z : facing.z };
       c.dist = (c.img.position - listener).Length();
       if (nHeap == kMaxImages && c.dist >= heap[0].dist)
         continue;

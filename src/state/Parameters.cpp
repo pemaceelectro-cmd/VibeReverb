@@ -105,6 +105,11 @@ void InitParameters(iplug::IPluginBase& plugin)
   plugin.GetParam(kListenerZ)->InitDouble("Listener height", room.listener.z, 0., acoustics::kMaxRoomHeight, 0.01, "m", 0, "Positions");
   plugin.GetParam(kListenerYaw)->InitDouble("Listener angle", 0., -180., 180., 1., "deg", 0, "Positions", IParam::ShapeLinear(),
                                             IParam::kUnitDegrees);
+  plugin.GetParam(kSourceYaw)->InitDouble("Source angle", room.sourceYawDeg, -180., 180., 1., "deg", 0, "Positions",
+                                          IParam::ShapeLinear(), IParam::kUnitDegrees);
+  // 0 % by default: sessions saved before 1.2 sound the same (an omni source).
+  plugin.GetParam(kSourceDirectivity)->InitDouble("Source directivity", 100. * room.sourceDirectivity, 0., 100., 1., "%", 0,
+                                                  "Positions");
 
   plugin.GetParam(kEarlyLevel)->InitGain("Early", 0., -70., 6., 0.1);
   plugin.GetParam(kLateLevel)->InitGain("Late", 0., -70., 6., 0.1);

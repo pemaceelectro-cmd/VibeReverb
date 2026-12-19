@@ -18,6 +18,7 @@ This file records, for every signal-processing and modelling method used in Vibe
 | All-pass in each FDN line (a Schroeder all-pass taking the last quarter of each line's delay) | Schroeder, "Natural sounding artificial reverberation", *J. Audio Eng. Soc.* 10(3), 1962 (all-pass); all-passes inside the feedback loop: Gardner, "A realtime multichannel room simulator", 1992, and Dattorro, "Effect design part 1", *J. Audio Eng. Soc.* 45(9), 1997 | Published methods from 1962 to 1997, long in the public domain and used in many free reverbs (Freeverb 2000). No claim on them can be in force |
 | Delay-line modulation | Lexicon / Griesinger, 1980s | The 1980s patents have expired. The implementation is a generic LFO with interpolated reads. **⚠ To verify:** whether any specific modulation scheme from the 2000s (random walk with specific statistics) is still protected; we use only a sine LFO and a filtered-noise LFO |
 | Image-source method | Allen & Berry 1979; Borish 1984 | Published more than 40 years ago |
+| Source orientation and directivity: a broadband first-order pattern p + (1 − p) cos θ applied to the direct path and to each image source, whose heading is mirrored by the same surfaces as its position; the late reverb level scaled by the pattern's mean power over the sphere | First-order patterns: textbook (Olson 1940s); directivity factor Q and the direct/reverberant balance: Hopkins & Stryker 1948; directional sources in image-source and auralization models: Savioja, Huopaniemi, Lokki & Väänänen, "Creating interactive virtual acoustic environments", *J. Audio Eng. Soc.* 47(9), 1999; mirrored source orientation: a direct consequence of Allen & Berry 1979 | Published methods from 1948 to 1999 and textbook geometry. Searched December 2026, see section 2 (Nokia US 12,407,999, Magic Leap US 10,735,884): their claims need elements that VibeReverb does not have. **⚠ To verify** by a professional |
 | Sabine and Eyring formulas, ISO 9613-1 air absorption | 1900, 1930, 1993 | Scientific formulas and a published standard |
 | Schroeder backward integration (EDC) | Schroeder 1965 | Published long ago |
 | Waterfall (short-time Fourier spectra), T20/T30/EDT fits | Textbook STFT; ISO 3382-1 | A standard display and a published measurement standard |
@@ -46,6 +47,13 @@ This file records, for every signal-processing and modelling method used in Vibe
 | US 8,908,875 (US 2013/0202125) "Electronic device with digital reverberator" (scattering delay network) | E. De Sena et al. | Active, ~2032 | Delay lines between wall nodes joined by a **fixed** scattering matrix | Not used |
 | US 2002/0067836 "Method and device for artificial reverberation" | Parthus (Ceva) | Abandoned | Unitary tapped-delay reverberator | Not in force |
 | US 2024/0196159 "Rendering reverberation" | Nokia | Application | Early-reflection rendering from scene parameters; FDN with a fixed unitary matrix | Not used |
+
+**Source directivity (checked 2026-12-19).** Documents read:
+
+| Document | Holder | Status | What it claims (summary) | Relation to VibeReverb |
+|---|---|---|---|---|
+| US 12,407,999 "Adjustment of reverberator based on source directivity" (priority GB 2117527, Dec. 2021) | Nokia | Granted 2025-09-02 | An apparatus that obtains directivity data, derives gain data and **direction-averaged gain data**, and **generates a bitstream** carrying the averaged gain and a room parameter for a renderer (MPEG-I style encoder) | VibeReverb has no bitstream, encoder or renderer split: the pattern is a single user parameter and its mean power is computed and used inside the same plug-in. Scaling the reverberant level by the source's sound power (directivity factor) is the Hopkins–Stryker relation of 1948, prior art. **⚠ To verify** by a professional |
+| US 10,735,884 and continuation US 11,770,671 "Spatial audio for interactive audio environments" (priority 2018-06-18) | Magic Leap | Active, ~2039 | Per sound source in a virtual environment: a direct signal on a first bus and a reverberation signal on a second bus based on the source location (and, in the continuation, a reverb bus gain adjusted from the source–listener distance), presented to a listener | Directivity is described in the text but not required by these claims. Not specific to this feature: the claims are broad and concern positional reverberation in general (virtual environments, wearable devices). VibeReverb's late level does not depend on the source–listener distance. **⚠ To verify** by a professional, as for the rest of the engine |
 
 The claim summaries above were read from Google Patents in December 2026. The expiry dates are Google's estimates. **⚠ To verify** by a professional before distribution.
 
@@ -87,3 +95,4 @@ VibeReverb itself is released under the GNU General Public License v3.
 | 2026-12-17 | M8 (1.0): church presets from published data; no new DSP method |
 | 2026-12-19 | 1.1: time-varying feedback matrix (Schlecht & Habets 2015); patent search recorded in section 2 |
 | 2026-12-19 | 1.1: all-pass in each FDN line (Schroeder 1962, Gardner 1992, Dattorro 1997); public domain |
+| 2026-12-19 | 1.2: source orientation and directivity (textbook first-order pattern, Hopkins & Stryker 1948, Savioja et al. 1999); Nokia and Magic Leap patents read, section 2 |

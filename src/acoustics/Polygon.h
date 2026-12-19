@@ -130,6 +130,14 @@ inline Vec2 Mirror(const Vec2& p, const Vec2& a, const Vec2& b)
   return foot * 2. - p;
 }
 
+/** A direction (not a point) mirrored by the wall a-b: its linear part only. */
+inline Vec2 MirrorDirection(const Vec2& v, const Vec2& a, const Vec2& b)
+{
+  const Vec2 d = b - a;
+  const double t = v.Dot(d) / std::max(1e-12, d.Dot(d));
+  return d * (2. * t) - v;
+}
+
 /** True when the segment p0-p1 crosses a wall other than skipA and skipB (strictly inside both). */
 inline bool Blocked(const Plan& plan, const Vec2& p0, const Vec2& p1, int skipA, int skipB)
 {
@@ -285,23 +293,27 @@ inline Vec2 NearestInside(const Plan& plan, const Vec2& q, double margin = 0.1)
 struct PlanImage
 {
   Vec2 p;
+  Vec2 h;           // the source's heading, mirrored by the same walls
   int walls = 0;
   int key = 0;      // 0: no wall; 1 + i: wall i; 1 + 16 + 16 i + j: wall i then wall j
 };
 
-/** All valid plan images of s heard at l (the source itself first). Returns the count. */
-inline int ComputePlanImages(const Plan& plan, const Vec2& s, const Vec2& l, std::array<PlanImage, 1 + 16 + 16 * 15>& out)
+/** All valid plan images of s (heading h) heard at l (the source itself first). Returns the count. */
+inline int ComputePlanImages(const Plan& plan, const Vec2& s, const Vec2& l, std::array<PlanImage, 1 + 16 + 16 * 15>& out,
+                             const Vec2& h = {})
 {
   using detail::Blocked;
   using detail::Intersect;
   using detail::Mirror;
+  using detail::MirrorDirection;
   int count = 0;
-  out[count++] = { s, 0, 0 };
+  out[count++] = { s, h, 0, 0 };
   for (int i = 0; i < plan.n; i++)
   {
     if (!plan.InnerSide(i, s))
       continue;
     const Vec2 i1 = Mirror(s, plan.A(i), plan.B(i));
+    const Vec2 h1 = MirrorDirection(h, plan.A(i), plan.B(i));
     // Order 1.
     if (plan.InnerSide(i, l))
     {
@@ -310,7 +322,7 @@ inline int ComputePlanImages(const Plan& plan, const Vec2& s, const Vec2& l, std
       {
         const Vec2 p1 = l + (i1 - l) * u;
         if (!Blocked(plan, l, p1, i, -1) && !Blocked(plan, p1, s, i, -1))
-          out[count++] = { i1, 1, 1 + i };
+          out[count++] = { i1, h1, 1, 1 + i };
       }
     }
     // Order 2: wall i, then wall j.
@@ -328,7 +340,7 @@ inline int ComputePlanImages(const Plan& plan, const Vec2& s, const Vec2& l, std
       const Vec2 p1 = p2 + (i1 - p2) * u1;
       if (Blocked(plan, l, p2, j, -1) || Blocked(plan, p2, p1, i, j) || Blocked(plan, p1, s, i, -1))
         continue;
-      out[count++] = { i2, 2, 1 + kMaxPolygonVertices + kMaxPolygonVertices * i + j };
+      out[count++] = { i2, MirrorDirection(h1, plan.A(j), plan.B(j)), 2, 1 + kMaxPolygonVertices + kMaxPolygonVertices * i + j };
     }
   }
   return count;

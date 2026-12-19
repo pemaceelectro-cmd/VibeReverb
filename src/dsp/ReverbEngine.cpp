@@ -44,7 +44,8 @@ bool Same(const acoustics::RoomSettings& a, const acoustics::RoomSettings& b)
 {
   return a.width == b.width && a.length == b.length && a.height == b.height && a.scale == b.scale && Same(a.shape, b.shape)
       && Same(a.source, b.source)
-      && a.sourceWidth == b.sourceWidth && Same(a.listener, b.listener) && a.listenerYawDeg == b.listenerYawDeg
+      && a.sourceWidth == b.sourceWidth && a.sourceYawDeg == b.sourceYawDeg && a.sourceDirectivity == b.sourceDirectivity
+      && Same(a.listener, b.listener) && a.listenerYawDeg == b.listenerYawDeg
       && a.temperatureC == b.temperatureC && a.humidityPct == b.humidityPct && a.formula == b.formula
       && a.absorption == b.absorption;
 }
@@ -190,7 +191,8 @@ void ReverbEngine::UpdateDerived(bool snap)
   // times 1/r^2, for a source of unit level at 1 m), decayed to the mixing time.
   // An FDN fed with unit energy outputs about 1 / (N m) per sample per channel.
   // The pattern of each capsule (its diffuse-field sensitivity) is applied by the
-  // late-field matrices.
+  // late-field matrices. A directional source (unit gain on its axis) radiates
+  // less power than an omni: the diffuse field scales with SourcePowerFactor.
   double logRt = 0.;
   for (int k = 4; k <= 8; k++)
     logRt += std::log(d.rt60[k]);
@@ -198,7 +200,8 @@ void ReverbEngine::UpdateDerived(bool snap)
   const double nm = mOrder * baseMean * d.fdnSize;
   const double fieldPerSample = 4. * kPi * c / (g.Volume() * mFs);
   const double decayToStart = std::exp(-6.9078 * mEarlyInfo.mixingTimeS / midRt);
-  d.lateGain = std::sqrt(fieldPerSample * nm) * decayToStart * mEarlyInfo.commonGain * s.lateGain;
+  const double sourcePower = acoustics::SourcePowerFactor(g.sourcePattern);
+  d.lateGain = std::sqrt(fieldPerSample * nm * sourcePower) * decayToStart * mEarlyInfo.commonGain * s.lateGain;
   UpdateLateMatrices(mEarly.GetArray(), c);
 
   d.diffusion = s.diffusion;
