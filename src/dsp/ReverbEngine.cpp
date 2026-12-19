@@ -63,7 +63,8 @@ bool Same(const spatial::ArraySettings& a, const spatial::ArraySettings& b)
 bool Same(const ReverbSettings& a, const ReverbSettings& b)
 {
   return a.order == b.order && a.matrix == b.matrix && a.diffusion == b.diffusion && a.modRateHz == b.modRateHz
-      && a.modDepthMs == b.modDepthMs && a.bandFreqs == b.bandFreqs && a.decayMode == b.decayMode && a.rt60 == b.rt60
+      && a.modDepthMs == b.modDepthMs && a.matrixModRateHz == b.matrixModRateHz && a.matrixModRad == b.matrixModRad
+      && a.bandFreqs == b.bandFreqs && a.decayMode == b.decayMode && a.rt60 == b.rt60
       && a.trims == b.trims && a.decayScale == b.decayScale && Same(a.room, b.room) && a.stereoSource == b.stereoSource
       && Same(a.mics, b.mics) && a.preDelayMs == b.preDelayMs && a.earlyGain == b.earlyGain && a.lateGain == b.lateGain
       && a.spatialization == b.spatialization && a.width == b.width;
@@ -271,6 +272,9 @@ void ReverbEngine::ConfigureFdn(Fdn& fdn, bool snap)
   if (snap)
     fdn.SnapDelays();
   fdn.SetModulation(mTarget.modRateHz, mSmoothed.modDepthMs);
+  fdn.SetMatrixModulation(mTarget.matrixModRateHz, mTarget.matrixModRad);
+  if (snap)
+    fdn.SnapMatrixModulation();
 }
 
 void ReverbEngine::Redesign(Fdn& fdn)
@@ -407,6 +411,7 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
   fdn.SetMatrix(mTarget.matrix);
   fdn.SetSize(mSmoothed.fdnSize);
   fdn.SetModulation(mTarget.modRateHz, mSmoothed.modDepthMs);
+  fdn.SetMatrixModulation(mTarget.matrixModRateHz, mTarget.matrixModRad);
 
   // --- Redesign the attenuation filters when the decay or the size moved ---
   mSamplesSinceDesign += n;

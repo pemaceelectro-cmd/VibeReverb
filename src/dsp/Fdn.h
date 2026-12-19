@@ -15,6 +15,12 @@
 //   faster for large N. Both are orthogonal (lossless) and cost O(N).
 // * H_i(z) is the 12-band attenuation cascade of AttenuationEq.h.
 // * Each line's delay is modulated by its own slow sine (quadrature oscillator).
+// * Time-varying matrix (Schlecht & Habets 2015): before A, each pair of lines
+//   (2k, 2k + 1) is turned by a plane rotation whose angle follows a slow sine,
+//   a different rate per pair. The product of rotations and A stays orthogonal,
+//   so the network stays lossless and the decay times are unchanged, but the
+//   resonances of the network never stay at the same frequencies: the tail is
+//   less coloured ("boxy") without lengthening the lines.
 // * Left input/output use the even lines, right input/output the odd lines.
 //   Further outputs (centre and surround capsules) take every line with Walsh
 //   sign patterns (-1)^popcount(i & mask), masks 4, 1, 5, 6, 7: orthogonal to
@@ -49,6 +55,8 @@ public:
   static constexpr double kMinSize = 0.25;
   static constexpr double kMaxSize = 6.;
   static constexpr double kMaxModDepthMs = 2.;
+  /** Largest rotation of the time-varying matrix (radians). */
+  static constexpr double kMaxMatrixModRad = 1.5;
 
   /** Allocates every buffer for this sample rate. Not real-time safe. */
   void Prepare(double sampleRate);
@@ -81,6 +89,11 @@ public:
   void SetLossless();
 
   void SetModulation(double rateHz, double depthMs);
+
+  /** Time-varying matrix: rotation depth (radians, 0 = fixed matrix) and rate. */
+  void SetMatrixModulation(double rateHz, double depthRad);
+  /** Jumps to the target rotation depth (use on reset). */
+  void SnapMatrixModulation() { mRotDepth = mRotDepthTarget; UpdateRotations(); }
 
   static constexpr int kMaxOutputs = 7;
 
@@ -125,6 +138,17 @@ private:
   std::array<float, kMaxOrder> mOscCos {}, mOscSin {}, mOscRotC {}, mOscRotS {};
   float mModDepth = 0.f; // samples
   int mRenormCounter = 0;
+
+  // Time-varying matrix: one rotation per pair of lines, updated every
+  // kMatrixUpdate samples (the angle moves by < 0.02 rad between updates).
+  static constexpr int kMatrixUpdate = 16;
+  static constexpr int kMaxPairs = kMaxOrder / 2;
+  void UpdateRotations();
+  std::array<double, kMaxPairs> mRotPhase {}, mRotInc {};
+  std::array<float, kMaxPairs> mRotC {}, mRotS {};
+  double mRotDepth = 0., mRotDepthTarget = 0.; // radians
+  int mRotCounter = 0;
+  bool mRotActive = false;
 
   // Input/output gains and signs.
   float mIoGain = 0.f;

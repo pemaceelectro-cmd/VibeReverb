@@ -112,7 +112,11 @@ enum EParams
   kPolyCount,         // int, 3 to 16 corners of the free polygon
   kPolyFirst,         // 16 x (X, Y) in % of the width and the length
 
-  kNumParams = kPolyFirst + 2 * acoustics::kMaxPolygonVertices
+  // --- Time-varying feedback matrix (1.1) ---
+  kMatrixMod = kPolyFirst + 2 * acoustics::kMaxPolygonVertices, // %, rotation depth (100 % = Fdn::kMaxMatrixModRad)
+  kMatrixRate,        // Hz, rotation rate
+
+  kNumParams
 };
 
 /** Parameter of a field of an EQ band (wet: Wet EQ, else Dry EQ). */

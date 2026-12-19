@@ -53,6 +53,8 @@ struct ReverbSettings
   double diffusion = 0.6;          // 0..1
   double modRateHz = 0.4;
   double modDepthMs = 0.25;
+  double matrixModRateHz = 2.0;    // time-varying matrix: rotation rate
+  double matrixModRad = 1.2;       // time-varying matrix: rotation depth (0 = fixed matrix)
 
   // Decay
   BandArray bandFreqs = DefaultBandFreqs();

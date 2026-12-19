@@ -197,6 +197,9 @@ TEST_CASE("FDN is lossless with the attenuation removed (both matrices, all orde
       fdn.SetMatrix(m);
       fdn.SetLossless();
       fdn.SetModulation(0.5, 0.); // no modulation: integer delays
+      // The rotations of the time-varying matrix are orthogonal: they keep the energy.
+      fdn.SetMatrixModulation(2., Fdn::kMaxMatrixModRad);
+      fdn.SnapMatrixModulation();
 
       std::vector<float> in(1, 0.f), outL(1, 0.f), outR(1, 0.f);
       std::mt19937 rng(order);
@@ -237,6 +240,11 @@ TEST_CASE("RT60 per band is within 10 % of the target (44.1, 48, 96 kHz; N = 8 a
         // A room whose mean free path gives FDN delays of about 11 to 41 ms.
         s.room.width = 16.; s.room.length = 20.; s.room.height = 7.;
         s.modDepthMs = 0.1;
+        // One impulse response is one realization: with the time-varying matrix the
+        // T30 of the low bands scatters by about 10 % from one to the next. This test
+        // checks the attenuation design, so the matrix is fixed here; the decay with
+        // the time-varying matrix is checked on averaged responses (see below).
+        s.matrixModRad = 0.;
         engine.SetSettings(s);
         engine.SetPartsEnabled(false, true); // late reverb only
         engine.Prepare(fs);
@@ -748,6 +756,86 @@ double MeasureEqGainDb(ParametricEq& eq, double f, double fs)
   return 10. * std::log10(e / (n / 2) / 0.5);
 }
 
+/**
+ * T30 (as MeasureT30) of the energy decay averaged over several impulse responses:
+ * the responses of a time-varying network differ from one impulse to the next.
+ */
+double MeasureT30Averaged(const std::vector<std::vector<float>>& irs, double fc, double fs)
+{
+  const size_t length = irs.front().size();
+  std::vector<double> e(length, 0.);
+  for (const auto& ir : irs)
+  {
+    Biquad bp1, bp2;
+    bp1.SetCoeffs(DesignBandPass(fc, 4.32, fs));
+    bp2.SetCoeffs(DesignBandPass(fc, 4.32, fs));
+    for (size_t i = 0; i < length; i++)
+    {
+      const double v = bp2.Process(bp1.Process(ir[i]));
+      e[i] += v * v;
+    }
+  }
+  std::vector<double> edc(length);
+  double acc = 0.;
+  for (size_t i = length; i-- > 0;)
+  {
+    acc += e[i];
+    edc[i] = acc;
+  }
+  double sx = 0., sy = 0., sxx = 0., sxy = 0.;
+  int count = 0;
+  for (size_t i = 0; i < length; i++)
+  {
+    const double db = 10. * std::log10(edc[i] / edc[0] + 1e-300);
+    if (db > -5.)
+      continue;
+    if (db < -35.)
+      break;
+    const double t = static_cast<double>(i) / fs;
+    sx += t; sy += db; sxx += t * t; sxy += t * db;
+    count++;
+  }
+  const double slope = (count * sxy - sx * sy) / (count * sxx - sx * sx);
+  return slope < 0. ? -60. / slope : 0.;
+}
+
+/**
+ * Spectral roughness of a late-field response: standard deviation (dB) of its
+ * spectrum around the 1/4-octave smoothed spectrum, 150 Hz to 2 kHz, in a
+ * 16384-point Hann window. Exponentially decaying white noise gives about 5.5 dB;
+ * a coloured ("boxy", metallic) tail, whose resonances stand out, gives more.
+ */
+double SpectralRoughnessDb(const std::vector<float>& ir, int start, double fs)
+{
+  constexpr int n = 16384;
+  std::vector<std::complex<float>> x(n);
+  for (int i = 0; i < n; i++)
+  {
+    const double w = 0.5 - 0.5 * std::cos(2. * 3.14159265358979 * i / n);
+    const size_t at = static_cast<size_t>(start + i);
+    x[i] = std::complex<float>(static_cast<float>((at < ir.size() ? ir[at] : 0.f) * w), 0.f);
+  }
+  Fft(x);
+  std::vector<double> db(n / 2);
+  for (int k = 0; k < n / 2; k++)
+    db[k] = 20. * std::log10(std::abs(x[k]) + 1e-12);
+  std::vector<double> dev;
+  for (int k = static_cast<int>(150. / fs * n); k < static_cast<int>(2000. / fs * n); k++)
+  {
+    const double f = k * fs / n;
+    const int a = static_cast<int>(f / 1.12 / fs * n), b = static_cast<int>(f * 1.12 / fs * n);
+    double m = 0.;
+    for (int j = a; j <= b; j++)
+      m += std::pow(10., db[j] / 10.);
+    dev.push_back(db[k] - 10. * std::log10(m / (b - a + 1)));
+  }
+  double mean = 0., var = 0.;
+  for (double d : dev) mean += d;
+  mean /= static_cast<double>(dev.size());
+  for (double d : dev) var += (d - mean) * (d - mean);
+  return std::sqrt(var / static_cast<double>(dev.size()));
+}
+
 /** Largest second difference |y[n] - 2 y[n-1] + y[n-2]|: a click shows up as a spike. */
 double MaxSecondDifference(const std::vector<float>& y, int from)
 {
@@ -1137,6 +1225,7 @@ TEST_CASE("Factory spaces: the rendered reverb decays as the room predicts")
     for (int surf = 0; surf < 3; surf++)
       s.room.absorption[surf] = MaterialAtBands(MaterialLibrary()[sp.material[surf]], freqs);
     s.modDepthMs = 0.1;
+    s.matrixModRad = 0.; // one realization (see the RT60 test); checked with averaging below
     ReverbEngine engine;
     engine.SetSettings(s);
     engine.Prepare(fs);
@@ -1657,4 +1746,101 @@ TEST_CASE("Shapes: changing only the shape settings reaches the engine")
   changed("polygon", [](ReverbSettings& r) { r.room.shape.shape = RoomShape::Polygon; });
   changed("polygon corner", [](ReverbSettings& r) { r.room.shape.polygon[7] = 0.6; });
   changed("polygon count", [](ReverbSettings& r) { r.room.shape.polygonCount = 4; });
+}
+
+TEST_CASE("Time-varying matrix: same decay, less coloured tail")
+{
+  using namespace vr::acoustics;
+  constexpr double fs = 48000.;
+  auto space = [](int index) {
+    const auto& sp = vr::FactorySpaces()[index];
+    ReverbSettings s;
+    s.decayMode = DecayMode::Physical;
+    s.room.width = sp.w; s.room.length = sp.l; s.room.height = sp.h;
+    s.room.source = { sp.srcX, sp.srcY, sp.srcZ };
+    s.room.sourceWidth = sp.srcWidth;
+    s.room.listener = { sp.lisX, sp.lisY, sp.lisZ };
+    const BandArray freqs = DefaultBandFreqs();
+    for (int surf = 0; surf < 3; surf++)
+      s.room.absorption[surf] = MaterialAtBands(MaterialLibrary()[sp.material[surf]], freqs);
+    s.modDepthMs = 0.1;
+    return s;
+  };
+
+  // 1. Decay: the T30 of the late reverb, averaged over 4 impulses (8 responses),
+  //    stays within 10 % of the target in every band (Stage, 16 lines).
+  {
+    ReverbSettings s = space(2);
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.SetPartsEnabled(false, true);
+    engine.Prepare(fs);
+    const BandArray target = engine.GetTargetRt60();
+    const double maxRt = *std::max_element(target.begin(), target.end());
+    const int length = static_cast<int>(fs * maxRt * 1.3);
+    std::vector<std::vector<float>> irs;
+    for (int rep = 0; rep < 4; rep++)
+    {
+      std::vector<float> irL, irR;
+      RenderImpulseResponse(engine, length, irL, irR); // each impulse meets other rotation phases
+      irs.push_back(irL);
+      irs.push_back(irR);
+    }
+    std::printf("     Stage T30 (target):");
+    for (int k = 0; k < kNumDecayBands; k++)
+    {
+      const double fc = engine.GetDesign().freqs[k];
+      const double m = MeasureT30Averaged(irs, fc, fs);
+      std::printf(" %.2f (%.2f)", m, target[k]);
+      CHECK_MSG(std::abs(m - target[k]) <= 0.10 * target[k], "band %d (%g Hz): target %.2f s, measured %.2f s", k, fc, target[k], m);
+    }
+    std::printf("\n");
+  }
+
+  // 2. Colour: in the small Room, the tail is much smoother with the rotations.
+  {
+    double roughness[2] = {};
+    for (int on = 0; on < 2; on++)
+    {
+      ReverbSettings s = space(0);
+      s.matrixModRad = on ? ReverbSettings().matrixModRad : 0.;
+      ReverbEngine engine;
+      engine.SetSettings(s);
+      engine.SetPartsEnabled(false, true);
+      engine.Prepare(fs);
+      std::vector<float> irL, irR;
+      RenderImpulseResponse(engine, static_cast<int>(0.6 * fs), irL, irR);
+      roughness[on] = SpectralRoughnessDb(irL, static_cast<int>(0.1 * fs), fs);
+    }
+    std::printf("     Room tail roughness: fixed matrix %.1f dB, time-varying %.1f dB (white noise about 5.5 dB)\n",
+                roughness[0], roughness[1]);
+    CHECK_MSG(roughness[1] < roughness[0] - 2., "fixed %.1f dB, time-varying %.1f dB", roughness[0], roughness[1]);
+    CHECK_MSG(roughness[1] < 8., "time-varying %.1f dB", roughness[1]);
+  }
+
+  // 3. Changing the depth and the rate while a sine plays makes no click.
+  {
+    ReverbSettings s;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const int block = 64;
+    std::vector<float> inL(block), inR(block), outL(block), outR(block), all;
+    double phase = 0.;
+    for (int b = 0; b < 900; b++)
+    {
+      if (b == 300) { s.matrixModRad = Fdn::kMaxMatrixModRad; s.matrixModRateHz = 4.; engine.SetSettings(s); }
+      if (b == 600) { s.matrixModRad = 0.; engine.SetSettings(s); }
+      for (int i = 0; i < block; i++)
+      {
+        inL[i] = inR[i] = static_cast<float>(0.5 * std::sin(phase));
+        phase += 2. * 3.14159265358979 * 220. / fs;
+      }
+      engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+      all.insert(all.end(), outL.begin(), outL.end());
+    }
+    const double d2 = MaxSecondDifference(all, 21 * block);
+    std::printf("     depth and rate changes: largest second difference %.4f\n", d2);
+    CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
+  }
 }

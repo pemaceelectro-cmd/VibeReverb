@@ -95,6 +95,11 @@ void Fdn::SetOrder(int order)
     mOscCos[i] = static_cast<float>(std::cos(phase));
     mOscSin[i] = static_cast<float>(std::sin(phase));
   }
+  // Rotation phases of the time-varying matrix: spread by the golden angle.
+  for (int k = 0; k < kMaxPairs; k++)
+    mRotPhase[k] = std::fmod(2.39996 * k, 2. * kPi);
+  mRotCounter = 0;
+  UpdateRotations();
 
   SetSize(1.);
   SnapDelays();
@@ -176,6 +181,31 @@ void Fdn::SetModulation(double rateHz, double depthMs)
     mOscRotS[i] = static_cast<float>(std::sin(w));
   }
   mModDepth = static_cast<float>(std::clamp(depthMs, 0., kMaxModDepthMs) * 0.001 * mFs);
+}
+
+void Fdn::SetMatrixModulation(double rateHz, double depthRad)
+{
+  // Each pair turns at a slightly different rate so that the rotations never line up.
+  for (int k = 0; k < kMaxPairs; k++)
+    mRotInc[k] = 2. * kPi * std::max(0., rateHz) * (1. + 0.29 * k / kMaxPairs) * kMatrixUpdate / mFs;
+  mRotDepthTarget = std::clamp(depthRad, 0., kMaxMatrixModRad);
+}
+
+void Fdn::UpdateRotations()
+{
+  // The depth glides (about 30 ms) so that a change of the setting never jumps.
+  const double k = 1. - std::exp(-kMatrixUpdate / (0.03 * mFs));
+  mRotDepth += (mRotDepthTarget - mRotDepth) * k;
+  if (mRotDepthTarget == 0. && mRotDepth < 1e-4)
+    mRotDepth = 0.;
+  mRotActive = mRotDepth > 0.;
+  for (int p = 0; p < kMaxPairs; p++)
+  {
+    const double angle = mRotDepth * std::sin(mRotPhase[p]);
+    mRotC[p] = static_cast<float>(std::cos(angle));
+    mRotS[p] = static_cast<float>(std::sin(angle));
+    mRotPhase[p] = std::fmod(mRotPhase[p] + mRotInc[p], 2. * kPi);
+  }
 }
 
 inline void Fdn::ApplyMatrix(float* v) const
@@ -284,7 +314,21 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
       }
     }
 
-    // 4. Feedback through the orthogonal matrix, plus the input.
+    // 4. Feedback through the orthogonal matrix (after the time-varying rotations), plus the input.
+    if (mRotActive)
+    {
+      for (int p = 0; 2 * p + 1 < n; p++)
+      {
+        const float a = y[2 * p], b = y[2 * p + 1];
+        y[2 * p] = mRotC[p] * a - mRotS[p] * b;
+        y[2 * p + 1] = mRotS[p] * a + mRotC[p] * b;
+      }
+    }
+    if (++mRotCounter >= kMatrixUpdate)
+    {
+      mRotCounter = 0;
+      UpdateRotations();
+    }
     ApplyMatrix(y);
     const float xl = inL[s] * mIoGain;
     const float xr = inR[s] * mIoGain;
