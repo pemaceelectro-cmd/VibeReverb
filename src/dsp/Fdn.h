@@ -14,7 +14,19 @@
 //   product H4 (x) H_(N/4) of two Householder matrices ("nested"), which mixes
 //   faster for large N. Both are orthogonal (lossless) and cost O(N).
 // * H_i(z) is the 12-band attenuation cascade of AttenuationEq.h.
+// * Line all-pass: the last kLineAllpassShare of each line's loop delay is a
+//   Schroeder all-pass (Schroeder 1962; Gardner 1992, Dattorro 1997 use all-passes
+//   inside the loop) instead of a plain delay. Its mean group delay is its length,
+//   so the loop length that the attenuation filters are designed for is unchanged;
+//   it adds echo density and spreads the resonances of the network. Gain 0 gives a
+//   plain delay (the 1.0 network).
 // * Each line's delay is modulated by its own slow sine (quadrature oscillator).
+// * Time-varying matrix (Schlecht & Habets 2015): before A, each pair of lines
+//   (2k, 2k + 1) is turned by a plane rotation whose angle follows a slow sine,
+//   a different rate per pair. The product of rotations and A stays orthogonal,
+//   so the network stays lossless and the decay times are unchanged, but the
+//   resonances of the network never stay at the same frequencies: the tail is
+//   less coloured ("boxy") without lengthening the lines.
 // * Left input/output use the even lines, right input/output the odd lines.
 //   Further outputs (centre and surround capsules) take every line with Walsh
 //   sign patterns (-1)^popcount(i & mask), masks 4, 1, 5, 6, 7: orthogonal to
@@ -49,6 +61,13 @@ public:
   static constexpr double kMinSize = 0.25;
   static constexpr double kMaxSize = 6.;
   static constexpr double kMaxModDepthMs = 2.;
+  /** Largest rotation of the time-varying matrix (radians). */
+  static constexpr double kMaxMatrixModRad = 1.5;
+  /** Share of each line's loop delay taken by its all-pass, and the largest all-pass gain. */
+  static constexpr double kLineAllpassShare = 0.25;
+  static constexpr double kMaxLineAllpassGain = 0.6;
+  /** Glide time of the all-pass gain over its full range (ms). */
+  static constexpr double kLineApGlideMs = 50.;
 
   /** Allocates every buffer for this sample rate. Not real-time safe. */
   void Prepare(double sampleRate);
@@ -81,6 +100,16 @@ public:
   void SetLossless();
 
   void SetModulation(double rateHz, double depthMs);
+
+  /** Time-varying matrix: rotation depth (radians, 0 = fixed matrix) and rate. */
+  void SetMatrixModulation(double rateHz, double depthRad);
+  /** Gain of the all-pass in each line (0 = plain delay, up to kMaxLineAllpassGain). */
+  void SetLineAllpass(double gain) { mLineApTarget = static_cast<float>(std::clamp(gain, 0., kMaxLineAllpassGain)); }
+  /** Jumps to the target all-pass gain (use on reset). */
+  void SnapLineAllpass() { mLineApGain = mLineApTarget; }
+
+  /** Jumps to the target rotation depth (use on reset). */
+  void SnapMatrixModulation() { mRotDepth = mRotDepthTarget; UpdateRotations(); }
 
   static constexpr int kMaxOutputs = 7;
 
@@ -125,6 +154,24 @@ private:
   std::array<float, kMaxOrder> mOscCos {}, mOscSin {}, mOscRotC {}, mOscRotS {};
   float mModDepth = 0.f; // samples
   int mRenormCounter = 0;
+
+  // Time-varying matrix: one rotation per pair of lines, updated every
+  // kMatrixUpdate samples (the angle moves by < 0.02 rad between updates).
+  static constexpr int kMatrixUpdate = 16;
+  static constexpr int kMaxPairs = kMaxOrder / 2;
+  void UpdateRotations();
+  std::array<double, kMaxPairs> mRotPhase {}, mRotInc {};
+  std::array<float, kMaxPairs> mRotC {}, mRotS {};
+  double mRotDepth = 0., mRotDepthTarget = 0.; // radians
+  int mRotCounter = 0;
+  bool mRotActive = false;
+
+  // Line all-passes (v = x + g v[n - M], y = v[n - M] - g v): one buffer per line.
+  std::array<DelayLine, kMaxOrder> mLineAp;
+  float mLineApGain = 0.f, mLineApTarget = 0.f;
+  std::array<int, kMaxOrder> mApLength {}; // current all-pass length of each line (samples)
+  /** All-pass length of a line (samples) for its current loop delay. */
+  static int LineAllpassLength(float loopDelay) { return std::max(1, static_cast<int>(loopDelay * static_cast<float>(kLineAllpassShare) + 0.5f)); }
 
   // Input/output gains and signs.
   float mIoGain = 0.f;

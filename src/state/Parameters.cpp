@@ -3,6 +3,7 @@
 
 #include "acoustics/Materials.h"
 #include "acoustics/Room.h"
+#include "dsp/ReverbEngine.h"
 
 #include <cmath>
 #include "spatial/MicArray.h"
@@ -58,6 +59,14 @@ void InitParameters(iplug::IPluginBase& plugin)
   plugin.GetParam(kDiffusion)->InitPercentage("Diffusion", 60.);
   plugin.GetParam(kModRate)->InitDouble("Mod rate", 0.4, 0.05, 2., 0.01, "Hz", 0, "", IParam::ShapeExp());
   plugin.GetParam(kModDepth)->InitDouble("Mod depth", 0.25, 0., 2., 0.01, "ms", 0, "", IParam::ShapePowCurve(2.));
+  // Time-varying matrix (1.1): defaults from dsp::ReverbSettings. States saved before 1.1 load
+  // these defaults too (missing parameters take their defaults).
+  {
+    const dsp::ReverbSettings defaults;
+    plugin.GetParam(kMatrixMod)->InitDouble("Matrix mod", 100. * defaults.matrixModRad / dsp::Fdn::kMaxMatrixModRad, 0., 100., 0.1, "%");
+    plugin.GetParam(kMatrixRate)->InitDouble("Matrix rate", defaults.matrixModRateHz, 0.1, 5., 0.01, "Hz", 0, "", IParam::ShapeExp());
+    plugin.GetParam(kLineDiffusion)->InitDouble("Line diffusion", 100. * defaults.lineAllpassGain / dsp::Fdn::kMaxLineAllpassGain, 0., 100., 0.1, "%");
+  }
 
   // Decay bands: frequency and RT60 of each band, defaults from DecayBands.h
   const dsp::BandArray freqs = dsp::DefaultBandFreqs();

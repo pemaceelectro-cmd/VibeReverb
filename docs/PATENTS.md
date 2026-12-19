@@ -14,6 +14,8 @@ This file records, for every signal-processing and modelling method used in Vibe
 | Frequency-dependent decay by attenuation filters in each line | Jot & Chaigne 1991 | Same as above |
 | Graphic-EQ attenuation filters (least-squares interaction matrix) | Välimäki & Liski 2017; Prawda, Schlecht & Välimäki 2019 | Published as academic papers. **⚠ To verify:** whether any patent was filed. Fallback: a simpler proportional design (independent shelving and peaking per band) with a small loss of accuracy |
 | All-pass fractional delay interpolation | Laakso et al. 1996; Dattorro 1997 | Published textbook method, decades old |
+| Time-varying feedback matrix (slow plane rotations between pairs of lines, before the Householder matrix) | Schlecht & Habets, "Time-varying feedback matrices in feedback delay networks and their application in artificial reverberation", *J. Acoust. Soc. Am.* 138(3), 2015 | Published academic method (2015). The paper is prior art against any later claim on what it discloses. A search of Google Patents in December 2026 found no patent claiming a time-varying or modulated FDN feedback matrix (see section 2). **⚠ To verify** by a professional search before commercial distribution |
+| All-pass in each FDN line (a Schroeder all-pass taking the last quarter of each line's delay) | Schroeder, "Natural sounding artificial reverberation", *J. Audio Eng. Soc.* 10(3), 1962 (all-pass); all-passes inside the feedback loop: Gardner, "A realtime multichannel room simulator", 1992, and Dattorro, "Effect design part 1", *J. Audio Eng. Soc.* 45(9), 1997 | Published methods from 1962 to 1997, long in the public domain and used in many free reverbs (Freeverb 2000). No claim on them can be in force |
 | Delay-line modulation | Lexicon / Griesinger, 1980s | The 1980s patents have expired. The implementation is a generic LFO with interpolated reads. **⚠ To verify:** whether any specific modulation scheme from the 2000s (random walk with specific statistics) is still protected; we use only a sine LFO and a filtered-noise LFO |
 | Image-source method | Allen & Berry 1979; Borish 1984 | Published more than 40 years ago |
 | Sabine and Eyring formulas, ISO 9613-1 air absorption | 1900, 1930, 1993 | Scientific formulas and a published standard |
@@ -35,6 +37,15 @@ This file records, for every signal-processing and modelling method used in Vibe
 |---|---|---|---|---|
 | **US 10,142,761** "Structural modeling of the head related impulse response" | Dolby | ~2035 | HRIR built from four components: spherical head, **pinna model with front/back asymmetry (tilt factor and difference filters)**, torso, **near-field**, convolved together | No front/back asymmetry model, no tilt factor, no difference filters and no near-field component. Claim 1 requires all of them together. The optional pinna model is only the 1998 multi-echo model. Related filings in the same family (e.g. WO 2015/134658) describe **polynomial notch-frequency tracks fitted to measured data**; we do not use that technique either |
 | **US 11,751,000** "Method of modeling the acoustic effects of the human head" | Google (ex-Dysonics) | ~2040 | Head modelled by **ray tracing over half-plane sections** (rectangle or trapezoid plus semicircle), with **aspect-ratio** control, a far-field shadowing filter and **near-field compensation** | Spherical head only: no ray-traced cross-sections, no aspect ratio, no near-field compensation |
+
+**Time-varying matrix (checked 2026-12-19).** No patent found that claims a time-varying or modulated feedback matrix. Nearest documents read, none of which claims it:
+
+| Document | Holder | Status (Google Patents) | What it claims (summary) | Relation to VibeReverb |
+|---|---|---|---|---|
+| US 8,204,240 "Apparatus and method for artificial reverberation" | B. C. Neunaber | Active, ~2031 | A specific FDN topology (input filters and delays, a summing feedback node, and a separate filtered and delayed output path), with **fixed** feedback weights; dependent claims 14–15 cover modulated delay times within that topology | Matrix modulation is not claimed. VibeReverb's FDN does not use the claimed topology (no summing amplifier feeding a separate filtered output delay); its delay modulation is a generic sine LFO, prior art from the 1980s. **⚠ To verify** by a professional |
+| US 8,908,875 (US 2013/0202125) "Electronic device with digital reverberator" (scattering delay network) | E. De Sena et al. | Active, ~2032 | Delay lines between wall nodes joined by a **fixed** scattering matrix | Not used |
+| US 2002/0067836 "Method and device for artificial reverberation" | Parthus (Ceva) | Abandoned | Unitary tapped-delay reverberator | Not in force |
+| US 2024/0196159 "Rendering reverberation" | Nokia | Application | Early-reflection rendering from scene parameters; FDN with a fixed unitary matrix | Not used |
 
 The claim summaries above were read from Google Patents in December 2026. The expiry dates are Google's estimates. **⚠ To verify** by a professional before distribution.
 
@@ -74,3 +85,5 @@ VibeReverb itself is released under the GNU General Public License v3.
 | 2026-12-17 | M6: head, torso and pinna models; the Dolby and Google patents of section 2 read and avoided |
 | 2026-12-17 | M7: polygon image sources, vaults, impulse analysis (STFT, Schroeder EDC, ISO 3382-1 fits) |
 | 2026-12-17 | M8 (1.0): church presets from published data; no new DSP method |
+| 2026-12-19 | 1.1: time-varying feedback matrix (Schlecht & Habets 2015); patent search recorded in section 2 |
+| 2026-12-19 | 1.1: all-pass in each FDN line (Schroeder 1962, Gardner 1992, Dattorro 1997); public domain |

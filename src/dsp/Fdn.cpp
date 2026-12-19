@@ -26,6 +26,8 @@ void Fdn::Prepare(double sampleRate)
   const int maxSamples = static_cast<int>(std::ceil(maxMs * 0.001 * mFs)) + 8;
   for (auto& line : mLines)
     line.Prepare(maxSamples);
+  for (auto& ap : mLineAp)
+    ap.Prepare(static_cast<int>(maxSamples * kLineAllpassShare) + 8);
   SetOrder(mOrder);
 }
 
@@ -34,6 +36,7 @@ void Fdn::Clear()
   for (int i = 0; i < kMaxOrder; i++)
   {
     mLines[i].Clear();
+    mLineAp[i].Clear();
     mApState[i] = 0.f;
   }
   for (auto& sec : mEq)
@@ -95,6 +98,11 @@ void Fdn::SetOrder(int order)
     mOscCos[i] = static_cast<float>(std::cos(phase));
     mOscSin[i] = static_cast<float>(std::sin(phase));
   }
+  // Rotation phases of the time-varying matrix: spread by the golden angle.
+  for (int k = 0; k < kMaxPairs; k++)
+    mRotPhase[k] = std::fmod(2.39996 * k, 2. * kPi);
+  mRotCounter = 0;
+  UpdateRotations();
 
   SetSize(1.);
   SnapDelays();
@@ -111,7 +119,10 @@ void Fdn::SetSize(double size)
 void Fdn::SnapDelays()
 {
   for (int i = 0; i < mOrder; i++)
+  {
     mCurrent[i] = static_cast<float>(mTarget[i]);
+    mApLength[i] = LineAllpassLength(mCurrent[i]);
+  }
 }
 
 double Fdn::BaseMeanDelay() const
@@ -178,6 +189,31 @@ void Fdn::SetModulation(double rateHz, double depthMs)
   mModDepth = static_cast<float>(std::clamp(depthMs, 0., kMaxModDepthMs) * 0.001 * mFs);
 }
 
+void Fdn::SetMatrixModulation(double rateHz, double depthRad)
+{
+  // Each pair turns at a slightly different rate so that the rotations never line up.
+  for (int k = 0; k < kMaxPairs; k++)
+    mRotInc[k] = 2. * kPi * std::max(0., rateHz) * (1. + 0.29 * k / kMaxPairs) * kMatrixUpdate / mFs;
+  mRotDepthTarget = std::clamp(depthRad, 0., kMaxMatrixModRad);
+}
+
+void Fdn::UpdateRotations()
+{
+  // The depth glides (about 30 ms) so that a change of the setting never jumps.
+  const double k = 1. - std::exp(-kMatrixUpdate / (0.03 * mFs));
+  mRotDepth += (mRotDepthTarget - mRotDepth) * k;
+  if (mRotDepthTarget == 0. && mRotDepth < 1e-4)
+    mRotDepth = 0.;
+  mRotActive = mRotDepth > 0.;
+  for (int p = 0; p < kMaxPairs; p++)
+  {
+    const double angle = mRotDepth * std::sin(mRotPhase[p]);
+    mRotC[p] = static_cast<float>(std::cos(angle));
+    mRotS[p] = static_cast<float>(std::sin(angle));
+    mRotPhase[p] = std::fmod(mRotPhase[p] + mRotInc[p], 2. * kPi);
+  }
+}
+
 inline void Fdn::ApplyMatrix(float* v) const
 {
   const int n = mOrder;
@@ -217,9 +253,14 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
   constexpr float kMaxGlide = 1.f / 16.f;
   float y[kMaxOrder];
 
+  // Line all-pass gain: glides linearly, sample by sample, over kLineApGlideMs for the full range.
+  const float apStep = static_cast<float>(kMaxLineAllpassGain / (0.001 * kLineApGlideMs * mFs));
+
   for (int s = 0; s < nFrames; s++)
   {
-    // 1. Read every line (modulated, gliding delay).
+    mLineApGain += std::clamp(mLineApTarget - mLineApGain, -apStep, apStep);
+    const float g = mLineApGain;
+    // 1. Read every line (modulated, gliding delay), then its all-pass.
     for (int i = 0; i < n; i++)
     {
       const float diff = static_cast<float>(mTarget[i]) - mCurrent[i];
@@ -231,8 +272,16 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
       mOscCos[i] = c;
       mOscSin[i] = sn;
 
+      // The loop delay is the line (read here) plus the line all-pass. The all-pass keeps
+      // its length while the delay glides (a new length would skip a sample): the
+      // gliding line absorbs the change, and the length only follows a size change
+      // that more than doubles or halves it.
+      const int apTarget = LineAllpassLength(mCurrent[i]);
+      if (2 * apTarget < mApLength[i] || apTarget > 2 * mApLength[i])
+        mApLength[i] = apTarget;
+      const int apLength = mApLength[i];
       // First-order all-pass interpolation: integer part di, fraction in [0.5, 1.5).
-      const float d = mCurrent[i] + mModDepth * sn;
+      const float d = mCurrent[i] - static_cast<float>(apLength) + mModDepth * sn;
       const int di = static_cast<int>(d - 0.5f);
       const float frac = d - static_cast<float>(di);
       const float eta = (1.f - frac) / (1.f + frac);
@@ -240,7 +289,12 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
       const float x1 = mLines[i].Read(di + 1); // the previous input of the interpolator
       const float v = eta * x0 + x1 - eta * mApState[i];
       mApState[i] = v;
-      y[i] = v;
+
+      // Line all-pass (Schroeder): a plain delay of apLength samples when the gain is 0.
+      const float delayed = mLineAp[i].Read(apLength);
+      const float w = v + g * delayed;
+      mLineAp[i].Write(w);
+      y[i] = delayed - g * w;
     }
 
     // 2. Attenuation filters: one section at a time across all lines (vectorizable).
@@ -284,8 +338,23 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
       }
     }
 
-    // 4. Feedback through the orthogonal matrix, plus the input.
+    // 4. Feedback through the orthogonal matrix (after the time-varying rotations), plus the input.
+    if (mRotActive)
+    {
+      for (int p = 0; 2 * p + 1 < n; p++)
+      {
+        const float a = y[2 * p], b = y[2 * p + 1];
+        y[2 * p] = mRotC[p] * a - mRotS[p] * b;
+        y[2 * p + 1] = mRotS[p] * a + mRotC[p] * b;
+      }
+    }
+    if (++mRotCounter >= kMatrixUpdate)
+    {
+      mRotCounter = 0;
+      UpdateRotations();
+    }
     ApplyMatrix(y);
+
     const float xl = inL[s] * mIoGain;
     const float xr = inR[s] * mIoGain;
     for (int i = 0; i < n; i += 2)
@@ -313,11 +382,20 @@ double Fdn::StoredEnergy() const
   double e = 0.;
   for (int i = 0; i < mOrder; i++)
   {
-    const int d = static_cast<int>(std::lround(mCurrent[i]));
+    // Line and all-pass buffer (a plain delay when the all-pass gain is 0).
+    const int ap = mApLength[i];
+    const int d = static_cast<int>(std::lround(mCurrent[i])) - ap;
     for (int k = 1; k <= d; k++)
     {
       const double v = mLines[i].Read(k);
       e += v * v;
+    }
+    // The all-pass keeps (1 - g^2) sum(v^2) constant: x^2 - y^2 = (1 - g^2)(v[n]^2 - v[n - M]^2).
+    const double w = 1. - static_cast<double>(mLineApGain) * mLineApGain;
+    for (int k = 1; k <= ap; k++)
+    {
+      const double v = mLineAp[i].Read(k);
+      e += w * v * v;
     }
   }
   return e;

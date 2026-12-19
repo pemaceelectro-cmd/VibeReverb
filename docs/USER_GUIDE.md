@@ -145,6 +145,8 @@ A peak meter per output channel shows every channel of the format.
 * **Order (delay lines):** 4 to 32. More lines give a denser, smoother tail and use more CPU. 16 is a good default.
 * **Feedback matrix:** Householder or nested. The nested matrix mixes faster at 16 lines and above.
 * **Diffusion, modulation rate and depth:** output diffusion, and a slow modulation of the delays that smooths metallic colorations. Keep the modulation low on sustained notes (piano, organ) if you hear pitch wobble.
+* **Matrix mod and Matrix rate:** the time-varying feedback matrix. Slow rotations between pairs of delay lines keep the resonances of the tail moving, so that it sounds less "boxy", especially in small rooms. They do not change the pitch or the decay time. 0 % gives a fixed matrix (the sound of version 1.0). Default 80 % at 2 Hz.
+* **Line diffusion:** an all-pass filter in each delay line of the tail. It makes the echoes denser at the start of the tail, which smooths the attack of the reverb in small rooms. High values make the decay time slightly less exact in the low frequencies. 0 % gives plain delay lines (the sound of version 1.0). Default 50 %.
 * **CPU:** the share of the real-time budget used by the plug-in.
 
 Typical CPU use, at 48 kHz on one modern core: about 3 % in stereo with 16 lines, 4.4 % in 5.1, 6 % in 7.1, 4 % in binaural.
@@ -184,7 +186,7 @@ The decay of every space is checked against these values by the tests, on the re
 
 ## 14. Tips and troubleshooting
 
-* **The reverb sounds metallic or ringing:** raise the order (Engine tab), add a little modulation, or use a less reflective material.
+* **The reverb sounds metallic, ringing or boxy:** raise Matrix mod or the order (Engine tab), add a little modulation, or use a less reflective material.
 * **Too much bass in a large stone room:** that is physical (stone absorbs little bass). Use the Warm or Neutral trims in Hybrid mode, or a high-pass on the wet EQ.
 * **The first reflections are too loud:** move the source and listener away from the walls, or lower *Early*.
 * **Long tails and CPU:** the CPU use does not depend on the decay time, only on the order, the format and the number of capsules.

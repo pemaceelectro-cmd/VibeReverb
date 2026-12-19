@@ -86,6 +86,9 @@ vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
   rs.diffusion = value(vr::kDiffusion) / 100.;
   rs.modRateHz = value(vr::kModRate);
   rs.modDepthMs = value(vr::kModDepth);
+  rs.matrixModRad = value(vr::kMatrixMod) / 100. * vr::dsp::Fdn::kMaxMatrixModRad;
+  rs.matrixModRateHz = value(vr::kMatrixRate);
+  rs.lineAllpassGain = value(vr::kLineDiffusion) / 100. * vr::dsp::Fdn::kMaxLineAllpassGain;
 
   rs.decayMode = static_cast<vr::acoustics::DecayMode>(std::clamp(GetParam(vr::kDecayMode)->Int(), 0, 2));
   rs.decayScale = value(vr::kDecay);
@@ -1358,14 +1361,23 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
                          [column](const IRECT& b) { return column(b).GetFromTop(252.f).GetFromBottom(20.f); }));
     page.back()->SetTooltip("Share of the real-time budget used by the plug-in");
 
-    static const int knobs[] = { vr::kDiffusion, vr::kModRate, vr::kModDepth };
-    for (int i = 0; i < 3; i++)
+    // Diffusion, delay modulation, the time-varying matrix (smooths the "boxy"
+    // colouring of the tail in small rooms), then the all-pass in each line.
+    static const int knobs[] = { vr::kDiffusion, vr::kModRate, vr::kModDepth, vr::kMatrixMod, vr::kMatrixRate, vr::kLineDiffusion };
+    constexpr int nKnobs = static_cast<int>(sizeof(knobs) / sizeof(knobs[0]));
+    for (int i = 0; i < nKnobs; i++)
     {
-      page.push_back(place(new Knob(IRECT(), knobs[i]), [content, i](const IRECT& b) {
+      page.push_back(place(new Knob(IRECT(), knobs[i]), [content, i, nKnobs](const IRECT& b) {
         const IRECT area = content(b).GetReducedFromLeft(220.f + 3.f * th::kGrid);
-        return area.GetFromTop(th::kStripHeight - 2.f * th::kGrid).GetFromLeft(96.f * 3.f).SubRectHorizontal(3, i).GetHPadded(-4.f);
+        const float cell = std::min(96.f, area.W() / nKnobs);
+        return area.GetFromTop(th::kStripHeight - 2.f * th::kGrid).GetFromLeft(cell * nKnobs).SubRectHorizontal(nKnobs, i).GetHPadded(-4.f);
       }));
     }
+    page[page.size() - 3]->SetTooltip("Time-varying feedback matrix: depth of the slow rotations that keep the tail's "
+                                      "resonances moving (less boxy, especially in small rooms). 0 % = fixed matrix");
+    page[page.size() - 2]->SetTooltip("Speed of the time-varying matrix rotations");
+    page.back()->SetTooltip("All-pass in each delay line of the tail: denser echoes, smoother attack of the tail. "
+                            "High values make the decay time less exact. 0 % = plain delay lines");
   }
 
   // Equalizer page: Dry/Wet choice, the graph, and the selected band's editor.
