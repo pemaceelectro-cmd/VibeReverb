@@ -48,10 +48,25 @@ enum class MatrixType
   NestedHouseholder
 };
 
+/**
+ * Attenuation-filter coefficients of every line of a network (the result of
+ * Fdn::ComputeCoeffs), so that they can be computed on another thread and
+ * copied into the network by the audio thread (ApplyCoeffs).
+ */
+struct FdnCoeffs
+{
+  static constexpr int kMaxLines = 32;
+  int order = 0;
+  float b0[kEqSections][kMaxLines] {}, b1[kEqSections][kMaxLines] {}, b2[kEqSections][kMaxLines] {};
+  float a1[kEqSections][kMaxLines] {}, a2[kEqSections][kMaxLines] {};
+  float lineGain[kMaxLines] {};
+};
+
 class Fdn
 {
 public:
   static constexpr int kMaxOrder = 32;
+  static_assert(FdnCoeffs::kMaxLines == 32, "FdnCoeffs holds every line");
   static constexpr int kOrders[] = { 4, 8, 12, 16, 24, 32 };
 
   /** Shortest and longest base delays at Size = 1 (ms). */
@@ -96,6 +111,14 @@ public:
 
   /** Computes the attenuation filters of every line for its target delay. */
   void ApplyDesign(const AttenuationDesign& design);
+
+  /**
+   * The attenuation filters of `order` lines of the given lengths (samples), without
+   * touching a network: real-time safe, and safe to call from any thread.
+   */
+  static void ComputeCoeffs(const AttenuationDesign& design, const double* delays, int order, FdnCoeffs& out);
+  /** Loads filters computed by ComputeCoeffs (ignored if they were made for another order). */
+  void ApplyCoeffs(const FdnCoeffs& coeffs);
 
   /** Removes all attenuation: the network becomes lossless (used by the tests). */
   void SetLossless();

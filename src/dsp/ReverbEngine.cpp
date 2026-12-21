@@ -158,6 +158,7 @@ void ReverbEngine::Prepare(double sampleRate)
     for (auto* v : { &mLate[c], &mFade[c], &mEarlyCap[c], &mDirectCap[c], &mDiffOut[c] })
       v->assign(kChunk, 0.f);
   mFadeLength = std::max(1, static_cast<int>(kOrderFadeS * mFs));
+  mDesignInterval = std::max(1, static_cast<int>(std::lround(kDesignIntervalS * mFs)));
 
   Reset();
 }
@@ -166,77 +167,211 @@ void ReverbEngine::SetSettings(const ReverbSettings& settings)
 {
   if (!Same(settings, mTarget))
   {
+    // Fields that no derived value depends on (order, matrix, modulation rates,
+    // line all-pass, pre-delay) are read directly by ProcessChunk.
+    mChanges |= Changes(settings, mTarget);
     mTarget = settings;
-    mTargetChanged = true;
   }
 }
 
-void ReverbEngine::UpdateDerived(bool snap)
+unsigned ReverbEngine::Changes(const ReverbSettings& a, const ReverbSettings& b)
 {
+  // Keep in step with ReverbSettings and UpdateDerived: a field that a derived value
+  // depends on must be in the category that recomputes that value.
+  unsigned c = 0;
+  if (!Same(a.room, b.room) || a.stereoSource != b.stereoSource || !Same(a.mics, b.mics)
+      || a.spatialization != b.spatialization || a.scattering != b.scattering || a.bandFreqs != b.bandFreqs)
+    c |= kChangeGeometry;
+  if (a.decayMode != b.decayMode || a.rt60 != b.rt60 || a.trims != b.trims || a.decayScale != b.decayScale)
+    c |= kChangeDecay;
+  if (a.lateGain != b.lateGain || a.diffuseGain != b.diffuseGain)
+    c |= kChangeLate;
+  if (a.earlyGain != b.earlyGain || a.width != b.width || a.diffusion != b.diffusion || a.modDepthMs != b.modDepthMs)
+    c |= kChangeMix;
+  return c;
+}
+
+void ReverbEngine::UpdateDerived(unsigned changes, bool snap)
+{
+  // Each category includes the cheaper ones that depend on it.
+  const bool geometry = (changes & kChangeGeometry) != 0;
+  const bool decay = geometry || (changes & kChangeDecay) != 0;
+  const bool late = decay || (changes & kChangeLate) != 0;
+  mStats.derivedUpdates++;
+
   const ReverbSettings& s = mTarget;
   Derived& d = mDerived;
-  d.freqs = AttenuationDesigner::SanitizeFreqs(s.bandFreqs, mFs);
-  d.rt60 = acoustics::EffectiveRt60(s.decayMode, s.room, d.freqs, s.rt60, s.trims, s.decayScale);
-
-  // Early reflections (geometry, taps, class filters).
-  mEarlyInfo = mEarly.Configure(s.room, d.freqs, s.stereoSource, s.spatialization, s.mics, snap, s.scattering);
-  d.earlyGain = s.earlyGain;
-
-  // FDN delays follow the mean free path of the room.
-  const acoustics::RoomGeometry g = acoustics::MakeGeometry(s.room);
-  const double c = acoustics::SpeedOfSound(s.room.temperatureC);
   const Fdn& fdn = mFdn[mActive];
   const double baseMean = fdn.BaseMeanDelay();
-  d.fdnSize = std::clamp(g.MeanFreePath() / c * mFs / std::max(1., baseMean), Fdn::kMinSize, Fdn::kMaxSize);
 
-  // The late reverb starts around the median order-2 reflection: its input is
-  // delayed so that the first outputs of the shortest line arrive then.
-  const double shortestLineS = fdn.ShortestBaseDelay() * d.fdnSize / mFs;
-  const double startS = std::max(0., mEarlyInfo.mixingTimeS - mEarlyInfo.commonDelayS - shortestLineS);
-  d.lateDelay = std::min(startS, kMaxLateDelayS) * mFs;
+  if (geometry)
+  {
+    d.freqs = AttenuationDesigner::SanitizeFreqs(s.bandFreqs, mFs);
 
-  // Level: a diffuse field of energy 4 pi c / V per second (image-source density
-  // times 1/r^2, for a source of unit level at 1 m), decayed to the mixing time.
-  // An FDN fed with unit energy outputs about 1 / (N m) per sample per channel.
-  // The pattern of each capsule (its diffuse-field sensitivity) is applied by the
-  // late-field matrices. A directional source (unit gain on its axis) radiates
-  // less power than an omni: the diffuse field scales with SourcePowerFactor.
-  double logRt = 0.;
-  for (int k = 4; k <= 8; k++)
-    logRt += std::log(d.rt60[k]);
-  const double midRt = std::exp(logRt / 5.);
-  const double nm = mOrder * baseMean * d.fdnSize;
-  const double fieldPerSample = 4. * kPi * c / (g.Volume() * mFs);
-  const double decayToStart = std::exp(-6.9078 * mEarlyInfo.mixingTimeS / midRt);
-  const double sourcePower = acoustics::SourcePowerFactor(g.sourcePattern);
-  d.lateGain = std::sqrt(fieldPerSample * nm * sourcePower) * decayToStart * mEarlyInfo.commonGain * s.lateGain;
-  d.midRt = midRt;
-  UpdateLateMatrices(mEarly.GetArray(), c);
+    // Early reflections (geometry, taps, class filters).
+    mEarlyInfo = mEarly.Configure(s.room, d.freqs, s.stereoSource, s.spatialization, s.mics, snap, s.scattering);
+    mStats.earlyConfigures++;
+    PostClassTargets(); // the class-filter designs, when they are made by the worker
 
-  // Early diffuse field: from the direct sound to the build-up of the FDN, whose
-  // first output (shortest line) arrives lateDelay + shortest line after its input
-  // (see kDiffuseFadeS for the length of the hand-over).
-  // Times are in the wet timeline: the common delay is the offset to physical time.
-  DiffuseEnvelope& env = d.diffuse;
-  env.startS = std::max(0., mEarlyInfo.directDistance / c - mEarlyInfo.commonDelayS);
-  env.timeOffsetS = mEarlyInfo.commonDelayS;
-  env.reflectionsPerS = c / std::max(g.MeanFreePath(), 0.1);
-  env.scattering = std::clamp(s.scattering, 0., 1.);
-  env.midRt = midRt;
-  env.energyPerSample = fieldPerSample * sourcePower * mEarlyInfo.commonGain * mEarlyInfo.commonGain * s.diffuseGain * s.diffuseGain;
-  const double longestLineS = fdn.LongestBaseDelay() * d.fdnSize / mFs;
-  const double fadeS = kDiffuseFadeS + kDiffuseFadePerSpread * (longestLineS - shortestLineS);
-  env.fadeStartS = std::min(d.lateDelay / mFs + shortestLineS, EarlyDiffuse::kMaxLengthS - fadeS);
-  env.fadeEndS = env.fadeStartS + fadeS;
-  mDiffuse.Configure(env);
-  d.diffuseCentroidS = mDiffuse.GetCentroidS();
+    // FDN delays follow the mean free path of the room.
+    const acoustics::RoomGeometry g = acoustics::MakeGeometry(s.room);
+    const double c = acoustics::SpeedOfSound(s.room.temperatureC);
+    mRoom.volume = g.Volume();
+    mRoom.meanFreePath = g.MeanFreePath();
+    mRoom.speedOfSound = c;
+    mRoom.sourcePower = acoustics::SourcePowerFactor(g.sourcePattern);
+    d.fdnSize = std::clamp(mRoom.meanFreePath / c * mFs / std::max(1., baseMean), Fdn::kMinSize, Fdn::kMaxSize);
 
+    // The late reverb starts around the median order-2 reflection: its input is
+    // delayed so that the first outputs of the shortest line arrive then.
+    const double shortestLineS = fdn.ShortestBaseDelay() * d.fdnSize / mFs;
+    const double startS = std::max(0., mEarlyInfo.mixingTimeS - mEarlyInfo.commonDelayS - shortestLineS);
+    d.lateDelay = std::min(startS, kMaxLateDelayS) * mFs;
+
+    UpdateLateMatrices(mEarly.GetArray(), c);
+  }
+
+  if (decay)
+  {
+    d.rt60 = acoustics::EffectiveRt60(s.decayMode, s.room, d.freqs, s.rt60, s.trims, s.decayScale);
+    double logRt = 0.;
+    for (int k = 4; k <= 8; k++)
+      logRt += std::log(d.rt60[k]);
+    d.midRt = std::exp(logRt / 5.);
+  }
+
+  if (late)
+  {
+    // Level: a diffuse field of energy 4 pi c / V per second (image-source density
+    // times 1/r^2, for a source of unit level at 1 m), decayed to the mixing time.
+    // An FDN fed with unit energy outputs about 1 / (N m) per sample per channel.
+    // The pattern of each capsule (its diffuse-field sensitivity) is applied by the
+    // late-field matrices. A directional source (unit gain on its axis) radiates
+    // less power than an omni: the diffuse field scales with SourcePowerFactor.
+    const double c = mRoom.speedOfSound;
+    const double midRt = d.midRt;
+    const double nm = mOrder * baseMean * d.fdnSize;
+    const double fieldPerSample = 4. * kPi * c / (mRoom.volume * mFs);
+    const double decayToStart = std::exp(-6.9078 * mEarlyInfo.mixingTimeS / midRt);
+    const double sourcePower = mRoom.sourcePower;
+    d.lateGain = std::sqrt(fieldPerSample * nm * sourcePower) * decayToStart * mEarlyInfo.commonGain * s.lateGain;
+
+    // Early diffuse field: from the direct sound to the build-up of the FDN, whose
+    // first output (shortest line) arrives lateDelay + shortest line after its input
+    // (see kDiffuseFadeS for the length of the hand-over).
+    // Times are in the wet timeline: the common delay is the offset to physical time.
+    const double shortestLineS = fdn.ShortestBaseDelay() * d.fdnSize / mFs;
+    DiffuseEnvelope& env = d.diffuse;
+    env.startS = std::max(0., mEarlyInfo.directDistance / c - mEarlyInfo.commonDelayS);
+    env.timeOffsetS = mEarlyInfo.commonDelayS;
+    env.reflectionsPerS = c / std::max(mRoom.meanFreePath, 0.1);
+    env.scattering = std::clamp(s.scattering, 0., 1.);
+    env.midRt = midRt;
+    env.energyPerSample = fieldPerSample * sourcePower * mEarlyInfo.commonGain * mEarlyInfo.commonGain * s.diffuseGain * s.diffuseGain;
+    const double longestLineS = fdn.LongestBaseDelay() * d.fdnSize / mFs;
+    const double fadeS = kDiffuseFadeS + kDiffuseFadePerSpread * (longestLineS - shortestLineS);
+    env.fadeStartS = std::min(d.lateDelay / mFs + shortestLineS, EarlyDiffuse::kMaxLengthS - fadeS);
+    env.fadeEndS = env.fadeStartS + fadeS;
+    mDiffuse.Configure(env);
+    d.diffuseCentroidS = mDiffuse.GetCentroidS();
+  }
+
+  // Plain values.
+  d.earlyGain = s.earlyGain;
   d.diffusion = s.diffusion;
   d.width = s.width;
   d.modDepthMs = s.modDepthMs;
 
-  mTargetChanged = false;
+  mChanges = 0;
   mSamplesSinceDerived = 0;
+}
+
+void ReverbEngine::EnableDesignWorker()
+{
+  if (!mWorker)
+    mWorker = std::make_unique<DesignWorker>();
+  mEarly.SetDeferClassDesigns(UsesDesignWorker());
+}
+
+void ReverbEngine::SetUseDesignWorker(bool use)
+{
+  if (use == mUseWorker)
+    return;
+  mUseWorker = use;
+  mEarly.SetDeferClassDesigns(UsesDesignWorker());
+  // Results still in flight are dropped (new epoch); what they were for is redone here.
+  mEpoch++;
+  if (mFdnAppliedId != mFdnRequestId)
+    mForceRedesign = true;
+  if (mClassAppliedId != mClassRequestId)
+    mChanges |= kChangeGeometry;
+  mFdnAppliedId = mFdnRequestId;
+  mClassAppliedId = mClassRequestId;
+}
+
+void ReverbEngine::PostClassTargets()
+{
+  if (!UsesDesignWorker())
+    return;
+  DesignWorker::ClassRequest& rq = mWorker->ClassRequestBuffer();
+  if (!mEarly.TakeClassTargets(rq.targets))
+    return; // designed by Configure (a snap)
+  rq.epoch = mEpoch;
+  rq.id = ++mClassRequestId;
+  rq.fs = mFs;
+  mWorker->PostClasses();
+  mStats.classRequests++;
+}
+
+void ReverbEngine::RequestRedesign(Fdn& fdn)
+{
+  if (!UsesDesignWorker())
+  {
+    Redesign(fdn);
+    mDiffuseSpectrumDirty = true;
+    return;
+  }
+  // The values are taken now: the result is the design of this moment, applied when it arrives.
+  DesignWorker::FdnRequest& rq = mWorker->FdnRequestBuffer();
+  rq.epoch = mEpoch;
+  rq.id = ++mFdnRequestId;
+  rq.fs = mFs;
+  rq.freqs = mSmoothed.freqs;
+  rq.rt60 = mSmoothed.rt60;
+  rq.meanDelay = fdn.MeanDelay();
+  rq.order = fdn.GetOrder();
+  for (int i = 0; i < rq.order; i++)
+    rq.delays[i] = fdn.TargetDelay(i);
+  mWorker->PostFdn();
+  mDesigned = mSmoothed;
+  mSamplesSinceDesign = 0;
+  mStats.fdnRequests++;
+}
+
+void ReverbEngine::ReceiveDesigns()
+{
+  if (!mWorker)
+    return;
+  // A result is used if it belongs to the current epoch and is newer than the last one used.
+  if (const DesignWorker::FdnResult* r = mWorker->FetchFdn())
+  {
+    Fdn& fdn = mFdn[mActive];
+    if (r->epoch == mEpoch && r->id > mFdnAppliedId && r->coeffs.order == fdn.GetOrder())
+    {
+      fdn.ApplyCoeffs(r->coeffs);
+      mDesign = r->design;
+      mFdnAppliedId = r->id;
+      mDiffuseSpectrumDirty = true;
+    }
+  }
+  if (const DesignWorker::ClassResult* r = mWorker->FetchClasses())
+  {
+    if (r->epoch == mEpoch && r->id > mClassAppliedId)
+    {
+      mEarly.SetClassDesigns(r->designs);
+      mClassAppliedId = r->id;
+    }
+  }
 }
 
 void ReverbEngine::UpdateLateMatrices(const MicArray& array, double speedOfSound)
@@ -318,6 +453,7 @@ void ReverbEngine::Redesign(Fdn& fdn)
   fdn.ApplyDesign(mDesign);
   mDesigned = mSmoothed;
   mSamplesSinceDesign = 0;
+  mStats.fdnDesigns++;
 }
 
 void ReverbEngine::UpdateDiffuseSpectrum()
@@ -342,8 +478,14 @@ void ReverbEngine::Reset()
     if (f.GetOrder() != mOrder)
       f.SetOrder(mOrder);
 
+  // Everything is made here at once; results of the worker still in flight are dropped.
+  mEpoch++;
+  mFdnAppliedId = mFdnRequestId;
+  mClassAppliedId = mClassRequestId;
+  mForceRedesign = false;
+
   mEarly.Clear();
-  UpdateDerived(true);
+  UpdateDerived(kChangeAll, true);
   mSmoothed = mDerived;
   for (auto& f : mFdn)
   {
@@ -442,9 +584,10 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
 {
   const bool withDry = dryOut != nullptr;
   // --- Derived data: recomputed when the settings changed, at most every kDesignInterval ---
+  ReceiveDesigns();
   mSamplesSinceDerived += n;
-  if (mTargetChanged && mSamplesSinceDerived >= kDesignInterval)
-    UpdateDerived(false);
+  if (mChanges != 0 && mSamplesSinceDerived >= mDesignInterval)
+    UpdateDerived(mChanges, false);
   UpdateSmoothed(n, false);
 
   // --- FDN order change: start a crossfade to a fresh network of the new order ---
@@ -457,7 +600,9 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
     Redesign(next);
     mActive = 1 - mActive;
     mFadeRemaining = mFadeLength;
-    mTargetChanged = true; // the late level depends on the order
+    mEpoch++; // designs in flight were made for the other network
+    mFdnAppliedId = mFdnRequestId;
+    mChanges |= kChangeGeometry; // the FDN size, the late delay and level depend on the order
   }
 
   Fdn& fdn = mFdn[mActive];
@@ -472,14 +617,14 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
   bool changed = Differs(mSmoothed.fdnSize, mDesigned.fdnSize, 1e-4);
   for (int b = 0; b < kNumDecayBands && !changed; b++)
     changed = Differs(mSmoothed.rt60[b], mDesigned.rt60[b], 1e-4) || Differs(mSmoothed.freqs[b], mDesigned.freqs[b], 1e-4);
-  if (changed && mSamplesSinceDesign >= kDesignInterval)
+  if ((changed || mForceRedesign) && mSamplesSinceDesign >= mDesignInterval)
   {
-    Redesign(fdn);
-    mDiffuseSpectrumDirty = true;
+    mForceRedesign = false;
+    RequestRedesign(fdn);
   }
   mSamplesSinceDiffuseSpectrum += n;
   if (mDiffuseSpectrumDirty || (Differs(mSmoothed.diffuseCentroidS, mDiffuseSpectrumCentroid, 2e-3)
-                                && mSamplesSinceDiffuseSpectrum >= kDesignInterval))
+                                && mSamplesSinceDiffuseSpectrum >= mDesignInterval))
     UpdateDiffuseSpectrum();
 
   // --- Pre-delay (gliding) ---

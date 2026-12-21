@@ -1,10 +1,11 @@
 // VibeReverb - DSP unit tests (docs/ARCHITECTURE.md, section 12).
 //
 // Run: VibeReverbTests.exe            (all tests)
-//      VibeReverbTests.exe --bench    (tests + CPU benchmark)
+//      VibeReverbTests.exe --bench    (tests + CPU benchmark, static and while values move)
 #include "TestFramework.h"
 
 #include "dsp/AttenuationEq.h"
+#include "dsp/DesignWorker.h"
 #include "dsp/Biquad.h"
 #include "dsp/DecayBands.h"
 #include "dsp/Fdn.h"
@@ -28,7 +29,14 @@
 #include <cmath>
 #include <cstring>
 #include <random>
+#include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
 
 using namespace vr::dsp;
 
@@ -1140,6 +1148,96 @@ static void RunBenchmark()
 }
 
 
+// CPU time of the whole process (every thread), in seconds; 0 where unknown.
+static double ProcessCpuSeconds()
+{
+#ifdef _WIN32
+  FILETIME created, exited, kernel, user;
+  if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+    return 0.;
+  auto toS = [](const FILETIME& f) { return ((static_cast<unsigned long long>(f.dwHighDateTime) << 32) | f.dwLowDateTime) * 1e-7; };
+  return toS(kernel) + toS(user);
+#else
+  return 0.;
+#endif
+}
+
+// Automation scenarios of the benchmark (FDN 16): what moves while the engine plays.
+enum class BenchMove { None, Width, Decay, Size, Listener, All };
+
+struct BenchResult
+{
+  double audioPct = 0.; // audio thread, mean, % of one core
+  double p99Pct = 0.;   // audio thread, 99th percentile of the blocks
+  double totalPct = 0.; // every thread (worker included), % of one core
+};
+
+static BenchResult BenchMoving(double fs, int format, BenchMove move, bool worker)
+{
+  constexpr int kBlock = 256;
+  const double seconds = 10.;
+  ReverbEngine engine;
+  if (worker)
+    engine.EnableDesignWorker();
+  ReverbSettings s;
+  s.mics.format = static_cast<vr::spatial::OutputFormat>(format);
+  engine.SetSettings(s);
+  engine.Prepare(fs);
+  const int total = static_cast<int>(fs * seconds);
+  std::vector<float> inL(kBlock), inR(kBlock);
+  std::vector<std::vector<float>> wet(vr::spatial::kNumOutputs, std::vector<float>(kBlock)), dry = wet;
+  float* w[vr::spatial::kNumOutputs];
+  float* d[vr::spatial::kNumOutputs];
+  for (int o = 0; o < vr::spatial::kNumOutputs; o++) { w[o] = wet[o].data(); d[o] = dry[o].data(); }
+  std::mt19937 rng(7);
+  std::normal_distribution<float> noise;
+  std::vector<double> loads;
+  double audio = 0.;
+  const double cpu0 = ProcessCpuSeconds();
+  for (int pos = 0; pos < total; pos += kBlock)
+  {
+    for (int i = 0; i < kBlock; i++) { inL[i] = 0.1f * noise(rng); inR[i] = 0.1f * noise(rng); }
+    const double v = std::sin(2. * kPi * 0.25 * pos / fs);
+    const auto t0 = std::chrono::high_resolution_clock::now();
+    ReverbSettings a = s;
+    if (move == BenchMove::Width || move == BenchMove::All) a.width = 1. + 0.5 * v;
+    if (move == BenchMove::Decay || move == BenchMove::All) a.decayScale = 1. + 0.5 * v;
+    if (move == BenchMove::Size || move == BenchMove::All) a.room.scale = 1. + 0.5 * v;
+    if (move == BenchMove::Listener) { a.room.listener.x = 10. + 4. * v; a.room.source.y = 6. + 2. * v; }
+    engine.SetSettings(a);
+    engine.Process(inL.data(), inR.data(), w, d, kBlock);
+    const double dt = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
+    audio += dt;
+    loads.push_back(dt * fs / kBlock);
+  }
+  const double cpu = ProcessCpuSeconds() - cpu0;
+  std::sort(loads.begin(), loads.end());
+  BenchResult r;
+  r.audioPct = 100. * audio / seconds;
+  r.p99Pct = 100. * loads[loads.size() * 99 / 100];
+  r.totalPct = 100. * cpu / seconds;
+  return r;
+}
+
+static void RunMovingBenchmark()
+{
+  std::printf("\nCPU while values move (FDN 16, 256-sample blocks, 10 s): audio thread mean / 99th percentile, all threads\n");
+  static const char* kMoves[] = { "static", "width", "decay", "size", "listener", "size+decay+width" };
+  static const char* kFormats[] = { "stereo", "5.1", "7.1", "binaural" };
+  for (double fs : { 48000., 96000. })
+    for (int format : { 0, 2 })
+      for (int m = 0; m < 6; m++)
+        for (bool worker : { false, true })
+        {
+          if (m == 0 && worker)
+            continue;
+          const BenchResult r = BenchMoving(fs, format, static_cast<BenchMove>(m), worker);
+          std::printf("  %2.0f kHz %-8s %-16s %-9s %6.2f %% / %6.2f %%, all threads %6.2f %%\n", fs / 1000., kFormats[format], kMoves[m],
+                      worker ? "worker" : "inline", r.audioPct, r.p99Pct, r.totalPct);
+        }
+}
+
+
 // ---------------------------------------------------------------------------
 // Diagnostic (informational): energy envelope of early + late around the mixing time.
 // ---------------------------------------------------------------------------
@@ -1209,7 +1307,10 @@ int main(int argc, char** argv)
   for (int a = 1; a < argc; a++)
   {
     if (std::strcmp(argv[a], "--bench") == 0)
+    {
       RunBenchmark();
+      RunMovingBenchmark();
+    }
     if (std::strcmp(argv[a], "--envelope") == 0)
       PrintEnvelope();
   }
@@ -2360,4 +2461,228 @@ TEST_CASE("Early diffuse field: changing scattering and level while audio plays 
   const double d2 = MaxSecondDifference(all, 21 * block);
   std::printf("     largest second difference %.4f\n", d2);
   CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
+}
+
+
+// ---------------------------------------------------------------------------
+// Derived data: only what a change affects is recomputed; the design worker.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("Engine: a change recomputes only what it affects")
+{
+  const double fs = 48000.;
+  std::vector<float> in(256, 0.f), outL(256), outR(256);
+  ReverbSettings s;
+  ReverbEngine engine;
+  engine.SetSettings(s);
+  engine.Prepare(fs);
+  engine.Process(in.data(), in.data(), outL.data(), outR.data(), 256);
+
+  // Run a few blocks after one change; count the derived updates and geometry updates.
+  auto after = [&](auto change) {
+    ReverbSettings t = s;
+    change(t);
+    const ReverbEngine::Stats before = engine.GetStats();
+    engine.SetSettings(t);
+    for (int b = 0; b < 8; b++)
+      engine.Process(in.data(), in.data(), outL.data(), outR.data(), 256);
+    ReverbEngine::Stats d = engine.GetStats();
+    d.derivedUpdates -= before.derivedUpdates;
+    d.earlyConfigures -= before.earlyConfigures;
+    d.fdnDesigns -= before.fdnDesigns;
+    s = t;
+    return d;
+  };
+  ReverbEngine::Stats d = after([](ReverbSettings& t) { t.width = 1.5; });
+  CHECK_MSG(d.derivedUpdates == 1 && d.earlyConfigures == 0 && d.fdnDesigns == 0, "width: %u updates, %u geometry, %u FDN designs",
+            d.derivedUpdates, d.earlyConfigures, d.fdnDesigns);
+  d = after([](ReverbSettings& t) { t.lateGain = 0.5; t.diffuseGain = 0.7; t.earlyGain = 0.8; });
+  CHECK_MSG(d.derivedUpdates == 1 && d.earlyConfigures == 0 && d.fdnDesigns == 0, "levels: %u updates, %u geometry, %u FDN designs",
+            d.derivedUpdates, d.earlyConfigures, d.fdnDesigns);
+  d = after([](ReverbSettings& t) { t.preDelayMs = 20.; t.modRateHz = 0.7; t.lineAllpassGain = 0.4; });
+  CHECK_MSG(d.derivedUpdates == 0 && d.earlyConfigures == 0, "pre-delay, rates: %u updates, %u geometry", d.derivedUpdates, d.earlyConfigures);
+  d = after([](ReverbSettings& t) { t.decayScale = 1.3; });
+  CHECK_MSG(d.derivedUpdates == 1 && d.earlyConfigures == 0 && d.fdnDesigns > 0, "decay: %u updates, %u geometry, %u FDN designs",
+            d.derivedUpdates, d.earlyConfigures, d.fdnDesigns);
+  d = after([](ReverbSettings& t) { t.room.listener.x += 1.; });
+  CHECK_MSG(d.derivedUpdates == 1 && d.earlyConfigures == 1, "listener: %u updates, %u geometry", d.derivedUpdates, d.earlyConfigures);
+
+  // A level change alone gives the same derived values as a full recomputation.
+  ReverbSettings t = s;
+  t.lateGain = 0.3;
+  t.diffuseGain = 0.4;
+  engine.SetSettings(t);
+  for (int b = 0; b < 4; b++)
+    engine.Process(in.data(), in.data(), outL.data(), outR.data(), 256);
+  ReverbEngine fresh;
+  fresh.SetSettings(t);
+  fresh.Prepare(fs);
+  CHECK_MSG(std::abs(engine.GetLateGain() / fresh.GetLateGain() - 1.) < 1e-9, "late gain %.6g, full recomputation %.6g",
+            engine.GetLateGain(), fresh.GetLateGain());
+  CHECK(std::abs(engine.GetDiffuseEnvelope().energyPerSample / fresh.GetDiffuseEnvelope().energyPerSample - 1.) < 1e-9);
+}
+
+TEST_CASE("Engine: recomputation interval is the same time at every sample rate")
+{
+  for (double fs : { 48000., 96000. })
+  {
+    ReverbSettings s;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const int n = static_cast<int>(0.5 * fs);
+    std::vector<float> in(64, 0.f), outL(64), outR(64);
+    const unsigned before = engine.GetStats().derivedUpdates;
+    for (int pos = 0; pos < n; pos += 64)
+    {
+      s.room.listener.x = 10. + 2. * pos / n; // moves every chunk
+      engine.SetSettings(s);
+      engine.Process(in.data(), in.data(), outL.data(), outR.data(), 64);
+    }
+    const unsigned updates = engine.GetStats().derivedUpdates - before;
+    const double expected = 0.5 / ReverbEngine::kDesignIntervalS; // about 94 in 0.5 s
+    std::printf("     %.0f kHz: %u updates in 0.5 s (about %.0f expected)\n", fs / 1000., updates, expected);
+    CHECK_MSG(std::abs(updates - expected) < 0.15 * expected, "%.0f kHz: %u updates", fs / 1000., updates);
+  }
+}
+
+TEST_CASE("Design worker: triple buffer hands over the latest value")
+{
+  TripleBuffer<int> tb;
+  CHECK(!tb.Fetch());
+  tb.WriteBuffer() = 1;
+  tb.Publish();
+  tb.WriteBuffer() = 2;
+  tb.Publish(); // replaces 1, not read yet
+  CHECK(tb.Fetch());
+  CHECK(tb.Read() == 2);
+  CHECK(!tb.Fetch());
+  CHECK(tb.Read() == 2);
+  tb.WriteBuffer() = 3;
+  tb.Publish();
+  CHECK(tb.Fetch());
+  CHECK(tb.Read() == 3);
+
+  // Across threads: the reader only ever sees increasing values, ending with the last one.
+  TripleBuffer<long long> shared;
+  constexpr long long kLast = 200000;
+  std::thread writer([&]() {
+    for (long long i = 1; i <= kLast; i++)
+    {
+      shared.WriteBuffer() = i;
+      shared.Publish();
+    }
+  });
+  long long last = 0;
+  bool increasing = true;
+  while (last < kLast)
+    if (shared.Fetch())
+    {
+      increasing = increasing && shared.Read() > last;
+      last = shared.Read();
+    }
+  writer.join();
+  CHECK(increasing);
+  CHECK(last == kLast);
+}
+
+TEST_CASE("Design worker: same filters as on the audio thread, no click while the room moves")
+{
+  for (double fs : { 48000., 96000. })
+  {
+    // The same automation with the designs inline and on the worker.
+    ReverbSettings s;
+    s.room.width = 10.; s.room.length = 14.; s.room.height = 5.;
+    s.room.source = { 5., 3., 1.5 };
+    s.room.listener = { 5., 9., 1.5 };
+    ReverbEngine inline_, worker;
+    worker.EnableDesignWorker();
+    for (ReverbEngine* e : { &inline_, &worker })
+    {
+      e->SetSettings(s);
+      e->Prepare(fs);
+    }
+    CHECK(worker.UsesDesignWorker() && !inline_.UsesDesignWorker());
+    const int n = static_cast<int>(3. * fs);
+    constexpr int kBlock = 256;
+    std::vector<float> in(n), wl(n), wr(n), dl(n), dr(n), il(n), ir(n), idl(n), idr(n);
+    for (int i = 0; i < n; i++)
+      in[i] = static_cast<float>(0.5 * std::sin(2. * kPi * 220. * i / fs));
+    for (int pos = 0; pos < n; pos += kBlock)
+    {
+      // Size, decay and the listener move during the first 2 s, then stay.
+      const double t = std::min(2., pos / fs);
+      ReverbSettings a = s;
+      a.room.scale = 1. + 0.3 * std::sin(kPi * t);
+      a.decayScale = 1. + 0.4 * std::sin(0.5 * kPi * t);
+      a.room.listener.x = 5. + 2. * std::sin(kPi * t);
+      const int m = std::min(kBlock, n - pos);
+      for (ReverbEngine* e : { &inline_, &worker })
+        e->SetSettings(a);
+      inline_.Process(in.data() + pos, in.data() + pos, il.data() + pos, ir.data() + pos, idl.data() + pos, idr.data() + pos, m);
+      worker.Process(in.data() + pos, in.data() + pos, wl.data() + pos, wr.data() + pos, dl.data() + pos, dr.data() + pos, m);
+      // In real time the worker has a block's duration to answer (a design takes a
+      // fraction of a millisecond): wait for it, as a host's next block would.
+      const unsigned asked = worker.GetStats().fdnRequests + worker.GetStats().classRequests;
+      const auto t0 = std::chrono::steady_clock::now();
+      while (worker.WorkerDesignCount() < asked && std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(50))
+        std::this_thread::yield();
+    }
+    const ReverbEngine::Stats& st = worker.GetStats();
+    std::printf("     %.0f kHz: worker got %u FDN and %u class designs; %u FDN designs on the audio thread (reset)\n", fs / 1000.,
+                st.fdnRequests, st.classRequests, st.fdnDesigns);
+    CHECK(st.fdnRequests > 10 && st.classRequests > 10);
+    CHECK(st.fdnDesigns <= 2); // the reset only
+
+    // Settled: the last designs are the same as the inline ones.
+    double worst = 0.;
+    for (int k = 0; k < kNumDecayBands; k++)
+      worst = std::max(worst, std::abs(worker.GetDesign().gainPerSample[k] - inline_.GetDesign().gainPerSample[k])
+                                  / std::max(1e-9, std::abs(inline_.GetDesign().gainPerSample[k])));
+    CHECK_MSG(worst < 1e-3, "%.0f kHz: band gains differ by %.2g (relative)", fs / 1000., worst);
+
+    // Click-free while moving (as "switching arrays ... makes no click"), and close to the inline render.
+    double d2 = 0., diff = 0., energy = 0.;
+    for (int i = static_cast<int>(0.2 * fs); i < n; i++)
+    {
+      const double y = static_cast<double>(wl[i]) + dl[i];
+      const double y1 = static_cast<double>(wl[i - 1]) + dl[i - 1], y2 = static_cast<double>(wl[i - 2]) + dl[i - 2];
+      d2 = std::max(d2, std::abs(y - 2. * y1 + y2));
+      const double x = static_cast<double>(il[i]) + idl[i];
+      diff += (y - x) * (y - x);
+      energy += x * x;
+    }
+    const double diffDb = 10. * std::log10(diff / energy + 1e-30);
+    std::printf("     %.0f kHz: largest second difference %.4f; worker - inline %.1f dB\n", fs / 1000., d2, diffDb);
+    CHECK_MSG(d2 < 0.03, "%.0f kHz: second difference %.4f", fs / 1000., d2);
+    CHECK_MSG(diffDb < -30., "%.0f kHz: worker and inline renders differ by %.1f dB", fs / 1000., diffDb);
+  }
+}
+
+TEST_CASE("Design worker: turning it off mid-change leaves no design behind")
+{
+  const double fs = 48000.;
+  ReverbSettings s;
+  ReverbEngine engine, reference;
+  engine.EnableDesignWorker();
+  engine.SetSettings(s);
+  engine.Prepare(fs);
+  std::vector<float> in(256, 0.f), outL(256), outR(256);
+  s.decayScale = 1.6;
+  s.room.listener.x += 1.5;
+  engine.SetSettings(s);
+  engine.Process(in.data(), in.data(), outL.data(), outR.data(), 256);
+  engine.Process(in.data(), in.data(), outL.data(), outR.data(), 256); // requests in flight
+  engine.SetUseDesignWorker(false);                                    // their results are dropped
+  for (int b = 0; b < 400; b++)                                       // about 2 s: settled
+    engine.Process(in.data(), in.data(), outL.data(), outR.data(), 256);
+  CHECK(!engine.UsesDesignWorker());
+  reference.SetSettings(s);
+  reference.Prepare(fs);
+  double worst = 0.;
+  for (int k = 0; k < kNumDecayBands; k++)
+    worst = std::max(worst, std::abs(engine.GetDesign().gainPerSample[k] / reference.GetDesign().gainPerSample[k] - 1.));
+  CHECK_MSG(worst < 1e-3, "band gains differ from a fresh engine by %.2g (relative)", worst);
+  for (int cls = 0; cls < vr::acoustics::kNumReflectionClasses; cls++)
+    CHECK(std::abs(engine.GetEarly().GetClassDesign(cls).gainDb - reference.GetEarly().GetClassDesign(cls).gainDb) < 1e-6);
 }

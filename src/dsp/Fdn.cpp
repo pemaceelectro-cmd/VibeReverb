@@ -159,22 +159,49 @@ double Fdn::MeanDelay() const
 
 void Fdn::ApplyDesign(const AttenuationDesign& design)
 {
-  mLossless = false;
-  for (int i = 0; i < mOrder; i++)
+  FdnCoeffs coeffs;
+  ComputeCoeffs(design, mTarget.data(), mOrder, coeffs);
+  ApplyCoeffs(coeffs);
+}
+
+void Fdn::ComputeCoeffs(const AttenuationDesign& design, const double* delays, int order, FdnCoeffs& out)
+{
+  out.order = order;
+  for (int i = 0; i < order; i++)
   {
     BiquadCoeffs sections[kEqSections];
     double broadbandDb = 0.;
-    AttenuationDesigner::SectionsForDelay(design, mTarget[i], sections, broadbandDb);
+    AttenuationDesigner::SectionsForDelay(design, delays[i], sections, broadbandDb);
     for (int k = 0; k < kEqSections; k++)
     {
-      mEq[k].b0[i] = static_cast<float>(sections[k].b0);
-      mEq[k].b1[i] = static_cast<float>(sections[k].b1);
-      mEq[k].b2[i] = static_cast<float>(sections[k].b2);
-      mEq[k].a1[i] = static_cast<float>(sections[k].a1);
-      mEq[k].a2[i] = static_cast<float>(sections[k].a2);
+      out.b0[k][i] = static_cast<float>(sections[k].b0);
+      out.b1[k][i] = static_cast<float>(sections[k].b1);
+      out.b2[k][i] = static_cast<float>(sections[k].b2);
+      out.a1[k][i] = static_cast<float>(sections[k].a1);
+      out.a2[k][i] = static_cast<float>(sections[k].a2);
     }
-    mLineGain[i] = static_cast<float>(std::pow(10., broadbandDb / 20.));
+    out.lineGain[i] = static_cast<float>(std::pow(10., broadbandDb / 20.));
   }
+}
+
+void Fdn::ApplyCoeffs(const FdnCoeffs& coeffs)
+{
+  if (coeffs.order != mOrder)
+    return;
+  mLossless = false;
+  for (int k = 0; k < kEqSections; k++)
+  {
+    for (int i = 0; i < mOrder; i++)
+    {
+      mEq[k].b0[i] = coeffs.b0[k][i];
+      mEq[k].b1[i] = coeffs.b1[k][i];
+      mEq[k].b2[i] = coeffs.b2[k][i];
+      mEq[k].a1[i] = coeffs.a1[k][i];
+      mEq[k].a2[i] = coeffs.a2[k][i];
+    }
+  }
+  for (int i = 0; i < mOrder; i++)
+    mLineGain[i] = coeffs.lineGain[i];
 }
 
 void Fdn::SetLossless()

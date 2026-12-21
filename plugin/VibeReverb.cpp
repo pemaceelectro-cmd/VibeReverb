@@ -52,6 +52,8 @@ VibeReverb::VibeReverb(const InstanceInfo& info)
 : iplug::Plugin(info, MakeConfig(vr::kNumParams, kNumPresets))
 {
   vr::InitParameters(*this);
+  // Filter designs on a worker thread while the host plays (off when it renders offline).
+  mEngine.EnableDesignWorker();
 
 #if IPLUG_EDITOR
   mMakeGraphicsFunc = [&]() {
@@ -1669,6 +1671,8 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
   mWetGain.SetTarget(vr::LevelGain(GetParam(vr::kWet)->Value()));
   vr::dsp::ReverbSettings settings = ReadSettings();
   settings.stereoSource = NInChansConnected() > 1;
+  // An offline render (bounce) makes the designs here, so that it does not depend on thread timing.
+  mEngine.SetUseDesignWorker(!GetRenderingOffline());
   mEngine.SetSettings(settings);
 
   mBypassMix.SetTarget(GetParam(vr::kBypass)->Bool() ? 1. : 0.);

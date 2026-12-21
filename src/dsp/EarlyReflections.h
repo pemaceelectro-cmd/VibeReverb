@@ -24,8 +24,10 @@
 // (up to 1/2 sample per sample) and gains ramp; a larger jump crossfades
 // between the old and the new tap position within one chunk.
 //
-// Real-time safe after Prepare(). Configure() does the geometry and the filter
-// design (a few microseconds) and is called by the engine at most every 256 samples.
+// Real-time safe after Prepare(). Configure() does the geometry (a few tens of
+// microseconds) and the class-filter designs (about 0.2 ms for the seven classes);
+// the designs can be left to another thread (SetDeferClassDesigns). The engine
+// calls it at most every ReverbEngine::kDesignIntervalS while values move.
 #pragma once
 
 #include "acoustics/ImageSources.h"
@@ -78,6 +80,27 @@ public:
    */
   void Process(const float* rawL, const float* rawR, const float* preL, const float* preR,
                float* const* early, float* const* direct, int n);
+
+  /** Designs of the seven class filters, and the targets they are made from. */
+  using ClassDesigns = std::array<ReflectionEqDesign, acoustics::kNumReflectionClasses>;
+  struct ClassTargets
+  {
+    BandArray freqs {};                                          // sanitized band frequencies
+    std::array<BandArray, acoustics::kNumReflectionClasses> db {}; // target magnitude of each class (dB)
+  };
+  /** Designs the class filters for a set of targets (any thread). */
+  static void DesignClasses(const ClassTargets& targets, double fs, ClassDesigns& out);
+
+  /**
+   * When deferred, Configure() (except a snap) only computes the targets of the
+   * class filters; the caller takes them with TakeClassTargets(), designs them
+   * (on another thread) and loads the result with SetClassDesigns().
+   */
+  void SetDeferClassDesigns(bool defer) { mDeferDesigns = defer; }
+  /** The targets of the latest Configure() not designed yet (true once per new set). */
+  bool TakeClassTargets(ClassTargets& out);
+  /** Loads new class designs; Process() crossfades to them over kRampS. */
+  void SetClassDesigns(const ClassDesigns& designs);
 
   /** Capsules still processed: the current array, plus any of a previous one still sounding. */
   int LiveCapsules() const { return mLiveCapsules; }
@@ -156,7 +179,10 @@ private:
   float mRampStep = 1.f / 288.f; // progress per sample
   float mGlideMax = 36.f;        // samples: larger delay changes crossfade
 
-  std::array<ReflectionEqDesign, acoustics::kNumReflectionClasses> mDesigns {};
+  ClassDesigns mDesigns {};
+  bool mDeferDesigns = false;
+  ClassTargets mClassTargets {};
+  bool mClassTargetsReady = false;
   // Class filters: one cascade per class and capsule ("chain" k * classes + class),
   // run four chains at a time with SSE (the chains are independent, so the
   // recursion of one does not wait for another).
