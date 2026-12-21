@@ -1,8 +1,8 @@
 // VibeReverb plug-in configuration (read by iPlug2 and by the resource compiler).
 #define PLUG_NAME "VibeReverb"
 #define PLUG_MFR "VibeOrgan"
-#define PLUG_VERSION_HEX 0x00010401
-#define PLUG_VERSION_STR "1.4.1"
+#define PLUG_VERSION_HEX 0x00010402
+#define PLUG_VERSION_STR "1.4.2"
 #define PLUG_UNIQUE_ID 'VbRv'
 #define PLUG_MFR_ID 'VbOr'
 #define PLUG_URL_STR "https://github.com/pemaceelectro-cmd/VibeReverb"

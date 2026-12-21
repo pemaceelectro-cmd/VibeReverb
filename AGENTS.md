@@ -4,7 +4,7 @@ Guidance for coding agents (and humans) working on VibeReverb. Keep it current: 
 
 ## Project
 
-VibeReverb is a spatial reverb plug-in by VibeOrgan (GPL v3): VST3, CLAP and a standalone app for Windows 10/11 x64, built with iPlug2. Current version: **1.4.1** (see `CMakeLists.txt`).
+VibeReverb is a spatial reverb plug-in by VibeOrgan (GPL v3): VST3, CLAP and a standalone app for Windows 10/11 x64, built with iPlug2. Current version: **1.4.2** (see `CMakeLists.txt`).
 
 The engine models a room (shoebox or polygon, materials, image sources), an early diffuse field, a late FDN reverb with 12-band frequency-dependent decay, then renders through microphone arrays (stereo, 5.1, 7.1) or a binaural head model. Plan and design decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). User-facing description: [docs/USER_GUIDE.md](docs/USER_GUIDE.md). Sources for every technique: [docs/REFERENCES.md](docs/REFERENCES.md).
 
@@ -13,6 +13,7 @@ The engine models a room (shoebox or polygon, materials, image sources), an earl
 - **1.3.0** – Early diffuse field (`src/dsp/EarlyDiffuse.*`): a fixed sparse tapped delay line that starts with the direct sound. Tap gains follow the scattered share 1 − (1 − s)ⁿ of the diffuse-field energy after n reflections, with a cos² hand-over to the FDN over about 35 ms; 8 tap groups are decorrelated per channel by Hadamard sign rows. Specular image sources are scaled by (1 − s)^order. New parameters, appended: `kScattering` (%, default 20, Materials tab) and `kDiffuseLevel` (dB, Mix tab).
 - **1.4.0** – Separate **Dry** and **Wet** levels replace the 1.0.1 Mix knob. `kDry`/`kWet` take back the old `kMix`/`kUnused1` slots (dB, −70…+6, −70 = off; defaults 0 / −8). State version 4; version 3 states (Mix) are converted to the same gains (`DryWetDbFromMix`).
 - **1.4.1** – Microphones tab: both lobes of a figure-8 are drawn alike (rear lobe filled too) with **+** / **−** signs; the room plan draws the rear line in proportion. Drawing only, the sound is unchanged.
+- **1.4.2** – Lighter CPU while values move: a settings change recomputes only what it affects (`ReverbEngine::Changes`), the recomputation interval is a time (`kDesignIntervalS`, 256 samples at 48 kHz), and the FDN and reflection-class filter designs run on a worker thread (`src/dsp/DesignWorker.*`, off during offline renders). Same sound; moving the size or positions is still costly (per-sample tap glides).
 
 ## Repository layout
 
