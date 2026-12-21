@@ -1744,25 +1744,30 @@ TEST_CASE("Shapes: changing the shape is click-free")
   CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
 }
 
-TEST_CASE("Mix: one control for the dry/wet balance, constant power")
+TEST_CASE("Dry and Wet: two independent levels; Mix states of version 3 keep their gains")
 {
-  double d = 0., w = 0.;
-  vr::MixGains(0., d, w);
-  CHECK(d == 1. && w == 0.);
-  vr::MixGains(100., d, w);
-  CHECK(d == 0. && w == 1.);
+  CHECK(vr::LevelGain(vr::kLevelOffDb) == 0.);
+  CHECK(std::abs(vr::LevelGain(0.) - 1.) < 1e-12);
+  CHECK(std::abs(vr::LevelGain(-6.) - std::pow(10., -0.3)) < 1e-12);
+  CHECK(vr::LevelGain(-69.9) > 0.);
+  // Version 3 Mix values become the same constant-power gains (cos, sin of mix * 90 degrees).
   for (double m = 0.; m <= 100.; m += 5.)
   {
-    vr::MixGains(m, d, w);
-    CHECK_MSG(std::abs(d * d + w * w - 1.) < 1e-12, "power %.3f at %.0f %%", d * d + w * w, m);
+    double dryDb = 0., wetDb = 0.;
+    vr::DryWetDbFromMix(m, dryDb, wetDb);
+    const double a = m / 100. * 1.5707963267948966;
+    const double d = m >= 100. ? 0. : std::cos(a), w = m <= 0. ? 0. : std::sin(a);
+    // Gains under -70 dB (only at the very ends) are off.
+    const double dg = vr::LevelGain(dryDb), wg = vr::LevelGain(wetDb);
+    CHECK_MSG(std::abs(dg - d) < 1e-9 || (d < 3.2e-4 && dg == 0.), "dry %.6f vs %.6f at %.0f %%", dg, d, m);
+    CHECK_MSG(std::abs(wg - w) < 1e-9 || (w < 3.2e-4 && wg == 0.), "wet %.6f vs %.6f at %.0f %%", wg, w, m);
+    CHECK(dryDb >= vr::kLevelOffDb && dryDb <= 6. && wetDb >= vr::kLevelOffDb && wetDb <= 6.);
   }
-  vr::MixGains(50., d, w);
-  CHECK_MSG(std::abs(20. * std::log10(d) + 3.01) < 0.01 && std::abs(d - w) < 1e-12, "both -3 dB at 50 %%");
-  // Old states: Dry 0 dB and Wet -12 dB keep their ratio (wet 12 dB below dry).
-  const double m = vr::MixFromDryWetDb(0., -12.);
-  vr::MixGains(m, d, w);
-  CHECK_MSG(std::abs(20. * std::log10(w / d) + 12.) < 1e-9, "ratio kept: Mix %.1f %%", m);
-  CHECK(vr::MixFromDryWetDb(-70., 0.) == 100. && vr::MixFromDryWetDb(0., -70.) == 0.);
+  double dryDb = 0., wetDb = 0.;
+  vr::DryWetDbFromMix(0., dryDb, wetDb);
+  CHECK(dryDb == 0. && wetDb == vr::kLevelOffDb);
+  vr::DryWetDbFromMix(100., dryDb, wetDb);
+  CHECK(dryDb == vr::kLevelOffDb && std::abs(wetDb) < 1e-9);
 }
 
 TEST_CASE("Shapes: changing only the shape settings reaches the engine")
