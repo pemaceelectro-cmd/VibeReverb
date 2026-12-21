@@ -123,25 +123,42 @@ void ArrayView::Draw(IGraphics& g)
   const float scale = extent > 1e-6 ? spread / static_cast<float>(extent) : 0.f;
   const float cx = area.MW(), cy = area.MH() + (a.count == 3 ? 0.35f * spread : 0.f);
 
-  // Patterns: negative lobes first (grey outline), then positive lobes.
-  for (int k = 0; k < a.count; k++)
+  // Patterns: both lobes drawn alike (a figure-8 picks up as much behind as in
+  // front, with the opposite polarity), each marked with its sign when the rear lobe is sizeable.
+  for (int pass = 0; pass < 2; pass++)
   {
-    const auto& cap = a.caps[k];
-    if (cap.pattern < 0.5)
+    const bool negative = pass == 0;
+    for (int k = 0; k < a.count; k++)
     {
-      DrawPattern(g, cx + static_cast<float>(cap.position.x) * scale, cy + static_cast<float>(cap.position.y) * scale, cap, radius, true);
-      g.PathStroke(th::kTextSecondary, 1.f);
+      const auto& cap = a.caps[k];
+      if (negative && cap.pattern >= 0.5)
+        continue;
+      const float px = cx + static_cast<float>(cap.position.x) * scale;
+      const float py = cy + static_cast<float>(cap.position.y) * scale;
+      DrawPattern(g, px, py, cap, radius, negative);
+      g.PathFill(th::kAccentSoft);
+      DrawPattern(g, px, py, cap, radius, negative);
+      g.PathStroke(th::kAccent, 1.5f);
     }
   }
   for (int k = 0; k < a.count; k++)
   {
     const auto& cap = a.caps[k];
+    const double rear = 1. - 2. * cap.pattern; // size of the rear lobe relative to the front one
+    if (rear < 0.3)
+      continue;
     const float px = cx + static_cast<float>(cap.position.x) * scale;
     const float py = cy + static_cast<float>(cap.position.y) * scale;
-    DrawPattern(g, px, py, cap, radius, false);
-    g.PathFill(th::kAccentSoft);
-    DrawPattern(g, px, py, cap, radius, false);
-    g.PathStroke(th::kAccent, 1.5f);
+    const float ux = static_cast<float>(cap.axis.x), uy = static_cast<float>(cap.axis.y);
+    // Signs beside the middle of each lobe, off the axis so they do not cover the capsule line.
+    const float front = 0.55f * radius, back = 0.55f * radius * static_cast<float>(rear);
+    const float side = 0.22f * radius;
+    auto sign = [&](const char* text, float along) {
+      const float x = px + ux * along - uy * side, y = py + uy * along + ux * side;
+      g.DrawText(th::Value().WithFGColor(th::kAccent), text, IRECT(x - 8.f, y - 9.f, x + 8.f, y + 9.f));
+    };
+    sign("+", front);
+    sign("\xE2\x88\x92", -back); // minus sign
   }
 
   // Capsules and labels (label on the side away from the axis).

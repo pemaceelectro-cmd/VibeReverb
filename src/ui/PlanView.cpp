@@ -331,8 +331,11 @@ void PlanView::Draw(IGraphics& g)
       const float cy = ly + static_cast<float>(cap.position.y) * k;
       const float len = cap.pattern < 0.25 ? 12.f : 16.f;
       g.DrawLine(th::kAccent, cx, cy, cx + static_cast<float>(cap.axis.x) * len, cy + static_cast<float>(cap.axis.y) * len, nullptr, 1.5f);
-      if (cap.pattern < 0.25) // figure-8 (or near): rear lobe too
-        g.DrawLine(th::kAccent, cx, cy, cx - static_cast<float>(cap.axis.x) * len * 0.7f, cy - static_cast<float>(cap.axis.y) * len * 0.7f, nullptr, 1.f);
+      if (cap.pattern < 0.25) // figure-8 (or near): rear lobe too, in proportion (as long as the front for a figure-8)
+      {
+        const float rear = len * static_cast<float>(1. - 2. * cap.pattern);
+        g.DrawLine(th::kAccent, cx, cy, cx - static_cast<float>(cap.axis.x) * rear, cy - static_cast<float>(cap.axis.y) * rear, nullptr, 1.5f);
+      }
       g.FillCircle(th::kAccent, cx, cy, 2.5f);
     }
   }
