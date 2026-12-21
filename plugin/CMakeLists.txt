@@ -19,6 +19,7 @@ iplug_add_plugin(VibeReverb
     ${VR_SRC_DIR}/dsp/ReverbEngine.h ${VR_SRC_DIR}/dsp/ReverbEngine.cpp
     ${VR_SRC_DIR}/dsp/ReflectionEq.h ${VR_SRC_DIR}/dsp/ReflectionEq.cpp
     ${VR_SRC_DIR}/dsp/EarlyReflections.h ${VR_SRC_DIR}/dsp/EarlyReflections.cpp
+    ${VR_SRC_DIR}/dsp/EarlyDiffuse.h ${VR_SRC_DIR}/dsp/EarlyDiffuse.cpp
     ${VR_SRC_DIR}/dsp/ParametricEq.h ${VR_SRC_DIR}/dsp/ParametricEq.cpp ${VR_SRC_DIR}/dsp/Spectrum.h
     ${VR_SRC_DIR}/acoustics/Vec3.h ${VR_SRC_DIR}/acoustics/AirAbsorption.h ${VR_SRC_DIR}/acoustics/Materials.h
     ${VR_SRC_DIR}/acoustics/Room.h ${VR_SRC_DIR}/acoustics/ImageSources.h

@@ -8,6 +8,7 @@
 #pragma once
 
 #include "acoustics/Materials.h"
+#include "dsp/ReverbEngine.h"
 #include "acoustics/Room.h"
 #include "dsp/DecayBands.h"
 #include "state/Parameters.h"
@@ -118,6 +119,7 @@ inline std::vector<std::pair<int, double>> FactoryPresetValues(int index)
     { kListenerX, s.lisX }, { kListenerY, s.lisY }, { kListenerZ, s.lisZ }, { kListenerYaw, 0. },
     { kSourceYaw, 0. }, { kSourceDirectivity, 0. },
     { kPreDelay, s.preDelayMs }, { kEarlyLevel, 0. }, { kLateLevel, 0. },
+    { kScattering, 100. * dsp::ReverbSettings().scattering }, { kDiffuseLevel, 0. },
   };
   for (int k = 0; k < dsp::kNumDecayBands; k++)
   {

@@ -64,10 +64,12 @@ public:
   /**
    * Computes the taps and the class filters for a room.
    * freqs: sanitized band frequencies. spatialization: 0 (normalized) to 1 (fully spatialized).
-   * snap: jump to the new taps at once (after a reset).
+   * snap: jump to the new taps at once (after a reset). scattering: share of the energy
+   * that each reflection scatters (rendered by EarlyDiffuse): the specular images keep
+   * (1 - scattering)^order of their energy.
    */
   EarlyInfo Configure(const acoustics::RoomSettings& room, const BandArray& freqs, bool stereoSource,
-                      double spatialization, const spatial::ArraySettings& mics, bool snap);
+                      double spatialization, const spatial::ArraySettings& mics, bool snap, double scattering = 0.);
 
   /**
    * Renders, per capsule, the reflections of the sources fed by preL/preR (after the

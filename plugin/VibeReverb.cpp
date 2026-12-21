@@ -128,6 +128,8 @@ vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
   rs.preDelayMs = value(vr::kPreDelay);
   rs.earlyGain = LevelToGain(value(vr::kEarlyLevel));
   rs.lateGain = LevelToGain(value(vr::kLateLevel));
+  rs.scattering = value(vr::kScattering) / 100.;
+  rs.diffuseGain = LevelToGain(value(vr::kDiffuseLevel));
   rs.spatialization = value(vr::kSpatialization) / 100.;
   rs.width = value(vr::kWidth) / 100.;
 
@@ -1141,6 +1143,18 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
                                           "Eyring suits rooms with absorbent surfaces; Sabine is the classic formula for live rooms.",
                                           th::Label(EAlign::Near), COLOR_TRANSPARENT),
                          [row](const IRECT& b) { return row(b, 6).GetReducedFromLeft(216.f); }));
+
+    // Scattering: drives the early diffuse field (its level is on the Mix tab).
+    page.push_back(place(new ITextControl(IRECT(), "Scattering", th::Body(), COLOR_TRANSPARENT),
+                         [row](const IRECT& b) { return row(b, 7).GetFromLeft(kNameW + 24.f); }));
+    page.push_back(place(new ValueField(IRECT(), vr::kScattering, true),
+                         [row](const IRECT& b) { return row(b, 7).GetReducedFromLeft(kNameW + 24.f).GetFromLeft(96.f); }));
+    page.back()->SetTooltip("Share of the energy the surfaces scatter at each reflection. It feeds the early diffuse field, "
+                            "which fills the gap between the direct sound and the late reverb. 0 % = off");
+    page.push_back(place(new ITextControl(IRECT(),
+                                          "Scattered sound starts with the direct sound and fades out as the late reverb builds up.",
+                                          th::Label(EAlign::Near), COLOR_TRANSPARENT),
+                         [row](const IRECT& b) { return row(b, 7).GetReducedFromLeft(216.f); }));
   }
 
   // Decay page: toolbar, curve editor, then the table of band values.
@@ -1504,16 +1518,19 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   // Mix page: levels and the dry signal options.
   {
     auto& page = mPages[kMixPage];
-    static const int mixKnobs[] = { vr::kMix, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kSpatialization, vr::kWidth };
+    static const int mixKnobs[] = { vr::kMix, vr::kEarlyLevel, vr::kDiffuseLevel, vr::kLateLevel, vr::kPreDelay, vr::kSpatialization, vr::kWidth };
     static constexpr int nMix = static_cast<int>(sizeof(mixKnobs) / sizeof(mixKnobs[0]));
     page.push_back(place(new ITextControl(IRECT(), "Levels", th::Title().WithAlign(EAlign::Near), COLOR_TRANSPARENT),
                          [content](const IRECT& b) { return content(b).GetFromTop(26.f); }));
     for (int i = 0; i < nMix; i++)
     {
       page.push_back(place(new Knob(IRECT(), mixKnobs[i]), [content, i](const IRECT& b) {
-        return content(b).GetReducedFromTop(32.f).GetFromTop(th::kStripHeight - 2.f * th::kGrid).GetFromLeft(96.f * nMix)
-          .SubRectHorizontal(nMix, i).GetHPadded(-4.f);
+        return content(b).GetReducedFromTop(32.f).GetFromTop(th::kStripHeight - 2.f * th::kGrid)
+          .GetFromLeft(std::min(96.f * nMix, content(b).W())).SubRectHorizontal(nMix, i).GetHPadded(-4.f);
       }));
+      if (mixKnobs[i] == vr::kDiffuseLevel)
+        page.back()->SetTooltip("Early diffuse field: the sound scattered by the surfaces, from the direct sound until the "
+                                "late reverb takes over. Its amount follows Scattering (Materials tab)");
     }
     auto row = [content](int r) {
       return [content, r](const IRECT& b) {

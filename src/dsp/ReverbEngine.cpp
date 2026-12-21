@@ -21,6 +21,12 @@ constexpr double kDiffuseMsR[4] = { 3.7, 5.3, 8.1, 12.1 };
 constexpr double kOutMs[kMaxCapsules][2] = { { 1.7, 4.3 }, { 2.3, 5.1 }, { 2.9, 3.7 }, { 1.9, 4.9 },
                                              { 2.6, 4.1 }, { 3.3, 5.5 }, { 2.1, 3.9 } };
 constexpr float kOutAllpassGain = 0.5f;
+// Early diffuse field: its cos^2 fade-out mirrors the build-up of the FDN's energy
+// after its first output. Measured (tests, "hand-over"): the tail reaches about
+// half its level 20 to 30 ms after its first output, and its full level after
+// 35 to 50 ms, a little later in large rooms whose lines are spread further apart.
+constexpr double kDiffuseFadeS = 0.035;           // fade length ...
+constexpr double kDiffuseFadePerSpread = 0.25;    // ... plus this share of (longest - shortest line)
 
 double SmoothLog(double current, double target, double k)
 {
@@ -69,7 +75,8 @@ bool Same(const ReverbSettings& a, const ReverbSettings& b)
       && a.bandFreqs == b.bandFreqs && a.decayMode == b.decayMode && a.rt60 == b.rt60
       && a.trims == b.trims && a.decayScale == b.decayScale && Same(a.room, b.room) && a.stereoSource == b.stereoSource
       && Same(a.mics, b.mics) && a.preDelayMs == b.preDelayMs && a.earlyGain == b.earlyGain && a.lateGain == b.lateGain
-      && a.spatialization == b.spatialization && a.width == b.width;
+      && a.spatialization == b.spatialization && a.width == b.width
+      && a.scattering == b.scattering && a.diffuseGain == b.diffuseGain;
 }
 
 /**
@@ -125,6 +132,7 @@ void ReverbEngine::Prepare(double sampleRate)
   mLateDelayL.Prepare(maxLate);
   mLateDelayR.Prepare(maxLate);
   mEarly.Prepare(mFs, kMaxEarlyDelayS);
+  mDiffuse.Prepare(mFs);
 
   for (int i = 0; i < 4; i++)
   {
@@ -144,10 +152,10 @@ void ReverbEngine::Prepare(double sampleRate)
     }
   }
 
-  for (auto* v : { &mPreL, &mPreR, &mBufL, &mBufR })
+  for (auto* v : { &mPreL, &mPreR, &mBufL, &mBufR, &mDiffInL, &mDiffInR })
     v->assign(kChunk, 0.f);
   for (int c = 0; c < kMaxCapsules; c++)
-    for (auto* v : { &mLate[c], &mFade[c], &mEarlyCap[c], &mDirectCap[c] })
+    for (auto* v : { &mLate[c], &mFade[c], &mEarlyCap[c], &mDirectCap[c], &mDiffOut[c] })
       v->assign(kChunk, 0.f);
   mFadeLength = std::max(1, static_cast<int>(kOrderFadeS * mFs));
 
@@ -171,7 +179,7 @@ void ReverbEngine::UpdateDerived(bool snap)
   d.rt60 = acoustics::EffectiveRt60(s.decayMode, s.room, d.freqs, s.rt60, s.trims, s.decayScale);
 
   // Early reflections (geometry, taps, class filters).
-  mEarlyInfo = mEarly.Configure(s.room, d.freqs, s.stereoSource, s.spatialization, s.mics, snap);
+  mEarlyInfo = mEarly.Configure(s.room, d.freqs, s.stereoSource, s.spatialization, s.mics, snap, s.scattering);
   d.earlyGain = s.earlyGain;
 
   // FDN delays follow the mean free path of the room.
@@ -202,7 +210,26 @@ void ReverbEngine::UpdateDerived(bool snap)
   const double decayToStart = std::exp(-6.9078 * mEarlyInfo.mixingTimeS / midRt);
   const double sourcePower = acoustics::SourcePowerFactor(g.sourcePattern);
   d.lateGain = std::sqrt(fieldPerSample * nm * sourcePower) * decayToStart * mEarlyInfo.commonGain * s.lateGain;
+  d.midRt = midRt;
   UpdateLateMatrices(mEarly.GetArray(), c);
+
+  // Early diffuse field: from the direct sound to the build-up of the FDN, whose
+  // first output (shortest line) arrives lateDelay + shortest line after its input
+  // (see kDiffuseFadeS for the length of the hand-over).
+  // Times are in the wet timeline: the common delay is the offset to physical time.
+  DiffuseEnvelope& env = d.diffuse;
+  env.startS = std::max(0., mEarlyInfo.directDistance / c - mEarlyInfo.commonDelayS);
+  env.timeOffsetS = mEarlyInfo.commonDelayS;
+  env.reflectionsPerS = c / std::max(g.MeanFreePath(), 0.1);
+  env.scattering = std::clamp(s.scattering, 0., 1.);
+  env.midRt = midRt;
+  env.energyPerSample = fieldPerSample * sourcePower * mEarlyInfo.commonGain * mEarlyInfo.commonGain * s.diffuseGain * s.diffuseGain;
+  const double longestLineS = fdn.LongestBaseDelay() * d.fdnSize / mFs;
+  const double fadeS = kDiffuseFadeS + kDiffuseFadePerSpread * (longestLineS - shortestLineS);
+  env.fadeStartS = std::min(d.lateDelay / mFs + shortestLineS, EarlyDiffuse::kMaxLengthS - fadeS);
+  env.fadeEndS = env.fadeStartS + fadeS;
+  mDiffuse.Configure(env);
+  d.diffuseCentroidS = mDiffuse.GetCentroidS();
 
   d.diffusion = s.diffusion;
   d.width = s.width;
@@ -293,6 +320,19 @@ void ReverbEngine::Redesign(Fdn& fdn)
   mSamplesSinceDesign = 0;
 }
 
+void ReverbEngine::UpdateDiffuseSpectrum()
+{
+  // The colour of the early diffuse field relative to its mid-band decay, both taken
+  // from the current (smoothed) design, so that a decay change glides like the FDN's.
+  double logRt = 0.;
+  for (int k = 4; k <= 8; k++)
+    logRt += std::log(mDesigned.rt60[k]);
+  mDiffuse.SetSpectrum(mDesign, mSmoothed.diffuseCentroidS, std::exp(logRt / 5.));
+  mDiffuseSpectrumCentroid = mSmoothed.diffuseCentroidS;
+  mDiffuseSpectrumDirty = false;
+  mSamplesSinceDiffuseSpectrum = 0;
+}
+
 void ReverbEngine::Reset()
 {
   mOrder = mTarget.order;
@@ -312,6 +352,9 @@ void ReverbEngine::Reset()
   }
   Redesign(mFdn[0]);
   mFdn[1].ApplyDesign(mDesign);
+  mDiffuse.Clear();
+  mDiffuse.Snap();
+  UpdateDiffuseSpectrum();
 
   mPreDelayL.Clear();
   mPreDelayR.Clear();
@@ -343,6 +386,7 @@ void ReverbEngine::Reset()
     mShadowWet[o] = mShadowDry[o] = 0.f;
   mShadowCoef = static_cast<float>(1. - std::exp(-2. * kPi * mSmoothed.shadowHz / mFs));
   mCrossoverState.fill(0.f);
+  mLateChannels = 2;
   mCrossoverCoef = static_cast<float>(1. - std::exp(-2. * kPi * mSmoothed.crossoverHz / mFs));
   mDiffusionGain = static_cast<float>(0.75 * mSmoothed.diffusion);
   mWidth = static_cast<float>(mSmoothed.width);
@@ -366,6 +410,7 @@ void ReverbEngine::UpdateSmoothed(int n, bool snap)
   s.width += (t.width - s.width) * k;
   s.modDepthMs += (t.modDepthMs - s.modDepthMs) * k;
   s.crossoverHz = SmoothLog(s.crossoverHz, t.crossoverHz, k);
+  s.diffuseCentroidS += (t.diffuseCentroidS - s.diffuseCentroidS) * k;
   s.shadowHz = SmoothLog(s.shadowHz, t.shadowHz, k);
   // Matrices and mixes: smoothed here, then ramped linearly over each chunk in ProcessChunk.
   for (int a = 0; a < kMaxCapsules; a++)
@@ -428,7 +473,14 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
   for (int b = 0; b < kNumDecayBands && !changed; b++)
     changed = Differs(mSmoothed.rt60[b], mDesigned.rt60[b], 1e-4) || Differs(mSmoothed.freqs[b], mDesigned.freqs[b], 1e-4);
   if (changed && mSamplesSinceDesign >= kDesignInterval)
+  {
     Redesign(fdn);
+    mDiffuseSpectrumDirty = true;
+  }
+  mSamplesSinceDiffuseSpectrum += n;
+  if (mDiffuseSpectrumDirty || (Differs(mSmoothed.diffuseCentroidS, mDiffuseSpectrumCentroid, 2e-3)
+                                && mSamplesSinceDiffuseSpectrum >= kDesignInterval))
+    UpdateDiffuseSpectrum();
 
   // --- Pre-delay (gliding) ---
   const float preTarget = static_cast<float>(std::clamp(mTarget.preDelayMs, 0., kMaxPreDelayMs) * 0.001 * mFs);
@@ -474,6 +526,8 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
     float l = mPreL[i], r = mPreR[i];
     if (!stereo)
       l = r = 0.70710678f * 0.5f * (l + r);
+    mDiffInL[i] = l; // the early diffuse field takes the same input, without the late delay
+    mDiffInR[i] = r;
     mLateDelayCurrent += std::clamp(lateTarget - mLateDelayCurrent, -0.25f, 0.25f);
     mLateDelayL.Write(l);
     mLateDelayR.Write(r);
@@ -521,6 +575,16 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
       }
   }
 
+  // A late channel that starts again must not replay what its output all-passes
+  // and its crossover held when it stopped.
+  for (int c = mLateChannels; c < nLate; c++)
+  {
+    for (auto& a : mOutAllpass[c])
+      a.Clear();
+    mCrossoverState[c] = 0.f;
+  }
+  mLateChannels = nLate;
+
   // --- FDN: one decorrelated output per late channel (crossfade from the previous network after an order change) ---
   float* late[kMaxCapsules];
   float* fade[kMaxCapsules];
@@ -562,7 +626,17 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
     fdn.Process(mBufL.data(), mBufR.data(), late, nLate, n);
   }
 
-  // --- Late gain and output all-pass on each decorrelated output ---
+  // --- Early diffuse field, one decorrelated signal per late channel ---
+  float* diffuse[kMaxCapsules];
+  for (int c = 0; c < kMaxCapsules; c++)
+    diffuse[c] = mDiffOut[c].data();
+  const bool withDiffuse = mDiffuseOn && mDiffuse.IsActive();
+  mDiffuse.Process(mDiffInL.data(), mDiffInR.data(), diffuse, nLate, n); // always fed, so that it can start at once
+  if (!withDiffuse)
+    for (int c = 0; c < nLate; c++)
+      std::fill(diffuse[c], diffuse[c] + n, 0.f);
+
+  // --- Late gain and output all-pass on each decorrelated output (early diffuse field added) ---
   const float lateGainTarget = mLateOn ? static_cast<float>(mSmoothed.lateGain) : 0.f;
   const float lateStep = (lateGainTarget - mLateGain) / n;
   for (int c = 0; c < nLate; c++)
@@ -571,7 +645,7 @@ void ReverbEngine::ProcessChunk(const float* inL, const float* inR, float* const
     for (int i = 0; i < n; i++)
     {
       g += lateStep;
-      float v = late[c][i] * g;
+      float v = late[c][i] * g + diffuse[c][i];
       for (auto& a : mOutAllpass[c])
         v = a.Process(v);
       late[c][i] = v;

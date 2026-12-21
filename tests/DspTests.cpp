@@ -1016,6 +1016,45 @@ static void RunBenchmark()
     const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
     std::printf("  FDN order %2d: %6.2f %% of one core (%.0f ns per sample)\n", order, 100. * seconds / 10., 1e9 * seconds / total);
   }
+  // Early diffuse field: its share of the default stereo case.
+  for (double scattering : { 0., 0.2 })
+  {
+    ReverbEngine engine;
+    ReverbSettings s;
+    s.scattering = scattering;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const auto t0 = std::chrono::high_resolution_clock::now();
+    for (int pos = 0; pos < total; pos += block)
+    {
+      for (int i = 0; i < block; i++) { inL[i] = 0.1f * noise(rng); inR[i] = 0.1f * noise(rng); }
+      engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
+    std::printf("  scattering %3.0f %%: %6.2f %% of one core (%d diffuse taps per channel)\n", 100. * scattering, 100. * seconds / 10.,
+                engine.GetDiffuse().ActiveTaps());
+  }
+  // The early diffuse field alone, with the taps of the default room.
+  {
+    ReverbEngine engine;
+    engine.SetSettings(ReverbSettings {});
+    engine.Prepare(fs);
+    EarlyDiffuse d;
+    d.Prepare(fs);
+    d.Configure(engine.GetDiffuseEnvelope());
+    d.Snap();
+    d.SetSpectrum(engine.GetDesign(), d.GetCentroidS(), 2.);
+    std::vector<float> o0(block), o1(block);
+    float* out[2] = { o0.data(), o1.data() };
+    const auto t0 = std::chrono::high_resolution_clock::now();
+    for (int pos = 0; pos < total; pos += block)
+    {
+      for (int i = 0; i < block; i++) { inL[i] = 0.1f * noise(rng); inR[i] = 0.1f * noise(rng); }
+      d.Process(inL.data(), inR.data(), out, 2, block);
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
+    std::printf("  early diffuse field alone (2 channels, %d taps each): %.2f %% of one core\n", d.ActiveTaps(), 100. * seconds / 10.);
+  }
   // Output formats at 16 lines, with the direct sound (all channels).
   static const char* kFormats[] = { "stereo", "5.1", "7.1", "binaural", "binaural + pinna" };
   for (int f = 0; f < 5; f++)
@@ -1150,10 +1189,15 @@ static void PrintEnvelope()
 
 int main(int argc, char** argv)
 {
+  // "--only=text": run only the tests whose name contains the text.
+  const char* only = (argc > 1 && std::strncmp(argv[1], "--only=", 7) == 0) ? argv[1] + 7 : nullptr;
   int index = 0;
   for (const auto& test : vrtest::Registry())
   {
-    std::printf("[%2d] %s\n", ++index, test.name.c_str());
+    ++index;
+    if (only && test.name.find(only) == std::string::npos)
+      continue;
+    std::printf("[%2d] %s\n", index, test.name.c_str());
     const int before = vrtest::FailureCount();
     const auto t0 = std::chrono::high_resolution_clock::now();
     test.fn();
@@ -1162,10 +1206,13 @@ int main(int argc, char** argv)
   }
   std::printf("\n%d checks, %d failed\n", vrtest::CheckCount(), vrtest::FailureCount());
 
-  if (argc > 1 && std::strcmp(argv[1], "--bench") == 0)
-    RunBenchmark();
-  if (argc > 1 && std::strcmp(argv[1], "--envelope") == 0)
-    PrintEnvelope();
+  for (int a = 1; a < argc; a++)
+  {
+    if (std::strcmp(argv[a], "--bench") == 0)
+      RunBenchmark();
+    if (std::strcmp(argv[a], "--envelope") == 0)
+      PrintEnvelope();
+  }
 
   return vrtest::FailureCount() ? 1 : 0;
 }
@@ -2113,4 +2160,199 @@ TEST_CASE("Source orientation: turning the source while audio plays makes no cli
     std::printf("     %s: largest second difference %.4f\n", binaural ? "binaural" : "stereo", d2);
     CHECK_MSG(d2 < 0.03, "%s: second difference %.4f", binaural ? "binaural" : "stereo", d2);
   }
+}
+
+namespace {
+
+/** A shoebox room of three sizes (small room, hall, large hall), flat 2 s decay, mono source. */
+ReverbSettings DiffuseTestRoom(int trial, double scattering)
+{
+  ReverbSettings s;
+  s.decayMode = vr::acoustics::DecayMode::Manual;
+  s.rt60.fill(2.);
+  s.spatialization = 1.;
+  s.stereoSource = false;
+  s.scattering = scattering;
+  s.room.width = 8. + 12. * trial;
+  s.room.length = 12. + 15. * trial;
+  s.room.height = 4. + 5. * trial;
+  s.room.source = { s.room.width / 2., 3., 1.5 };
+  s.room.listener = { s.room.width / 2., s.room.length * 0.6, 1.5 };
+  return s;
+}
+
+} // namespace
+
+TEST_CASE("Early diffuse field: starts with the direct sound, hands over to the late reverb smoothly")
+{
+  using namespace vr::acoustics;
+  const double fs = 48000.;
+  for (int trial = 0; trial < 3; trial++)
+  {
+    const ReverbSettings s = DiffuseTestRoom(trial, 0.3);
+    // Left output of: the early diffuse field alone, the late reverb alone, both.
+    std::vector<float> ir[3];
+    DiffuseEnvelope env;
+    for (int part = 0; part < 3; part++)
+    {
+      ReverbEngine engine;
+      engine.SetSettings(s);
+      engine.SetPartsEnabled(false, part != 0, part != 1);
+      engine.Prepare(fs);
+      std::vector<float> r;
+      RenderImpulseResponse(engine, static_cast<int>(0.6 * fs), ir[part], r);
+      env = engine.GetDiffuseEnvelope();
+    }
+    const RoomGeometry g = MakeGeometry(s.room);
+    const double c = SpeedOfSound(s.room.temperatureC);
+    // The diffuse field of the room at the left capsule (diffuse sensitivity 1/3, as in the late level test).
+    auto field = [&](int i) { return 4. * kPi * c / (g.Volume() * fs) / 3. * std::exp(-13.8155 * (i / fs) / 2.); };
+
+    // Nothing before the direct sound; sound within 3 ms after it.
+    const int start = static_cast<int>(env.startS * fs);
+    double before = 0., onset = 0.;
+    for (int i = 0; i < start - 1; i++) before += ir[0][i] * ir[0][i];
+    for (int i = start; i < start + static_cast<int>(0.003 * fs); i++) onset += ir[0][i] * ir[0][i];
+    CHECK_MSG(before == 0., "room %d: diffuse energy %g before the direct sound", trial, before);
+    CHECK_MSG(onset > 0., "room %d: no diffuse sound after the direct sound", trial);
+
+    // Level: the energy follows the scattered share of the field, faded out by the hand-over (within 2 dB).
+    {
+      // Up to after the hand-over: the output all-passes smear the field by a few ms.
+      const int i0 = start, i1 = static_cast<int>((env.fadeEndS + 0.02) * fs);
+      double measured = 0., expected = 0.;
+      for (int i = i0; i < i1; i++)
+      {
+        measured += ir[0][i] * ir[0][i];
+        expected += env.EnergyAt(i / fs) / 3.; // left capsule: diffuse sensitivity 1/3
+      }
+      const double errDb = 10. * std::log10(measured / expected);
+      std::printf("     room %d: diffuse from %.1f ms, hand-over %.1f..%.1f ms, level %+.1f dB from the scattered field\n", trial,
+                  env.startS * 1e3, env.fadeStartS * 1e3, env.fadeEndS * 1e3, errDb);
+      CHECK_MSG(std::abs(errDb) < 2., "room %d: diffuse level %.1f dB from the scattered field", trial, errDb);
+    }
+
+    // Hand-over, 5 ms windows relative to the full field: neither a dip below the level
+    // reached just before the late reverb starts, nor a bump above the full field.
+    const int w = static_cast<int>(0.005 * fs);
+    auto windowDb = [&](int part, int i0) {
+      double e = 0., f = 0.;
+      for (int i = i0; i < i0 + w; i++) { e += ir[part][i] * ir[part][i]; f += field(i); }
+      return 10. * std::log10(e / f + 1e-30);
+    };
+    const int fadeStart = static_cast<int>(env.fadeStartS * fs), fadeEnd = static_cast<int>(env.fadeEndS * fs);
+    const double reached = windowDb(2, fadeStart - w);
+    double lowest = 0., highest = -100.;
+    for (int i0 = fadeStart - w; i0 < fadeEnd + static_cast<int>(0.04 * fs); i0 += w)
+    {
+      lowest = std::min(lowest, windowDb(2, i0));
+      highest = std::max(highest, windowDb(2, i0));
+    }
+    std::printf("             before the hand-over %.1f dB, during it %.1f to %+.1f dB\n", reached, lowest, highest);
+    CHECK_MSG(lowest > reached - 1.5, "room %d: dip to %.1f dB (from %.1f dB)", trial, lowest, reached);
+    CHECK_MSG(highest < 2., "room %d: bump to %+.1f dB above the full field", trial, highest);
+    // Gone once the late reverb has built up.
+    const double after = windowDb(0, fadeEnd + static_cast<int>(0.04 * fs));
+    CHECK_MSG(after < -40., "room %d: diffuse field still at %.1f dB after the hand-over", trial, after);
+  }
+
+  // Scattering 0: no diffuse field at all.
+  {
+    ReverbEngine engine;
+    engine.SetSettings(DiffuseTestRoom(1, 0.));
+    engine.SetPartsEnabled(false, false, true);
+    engine.Prepare(fs);
+    std::vector<float> l, r;
+    RenderImpulseResponse(engine, static_cast<int>(0.3 * fs), l, r);
+    double e = 0.;
+    for (float v : l) e += v * v;
+    CHECK_MSG(e == 0. && !engine.GetDiffuse().IsActive(), "scattering 0: diffuse energy %g", e);
+  }
+}
+
+TEST_CASE("Early diffuse field: specular images keep (1 - s)^order of their energy, decorrelated channels")
+{
+  const double fs = 48000.;
+  EarlyReflections a, b;
+  a.Prepare(fs, ReverbEngine::kMaxEarlyDelayS);
+  b.Prepare(fs, ReverbEngine::kMaxEarlyDelayS);
+  const ReverbSettings s = DiffuseTestRoom(1, 0.);
+  a.Configure(s.room, DefaultBandFreqs(), false, 1., s.mics, true, 0.);
+  b.Configure(s.room, DefaultBandFreqs(), false, 1., s.mics, true, 0.36);
+  double worst = 0.;
+  int compared = 0;
+  for (int k = 0; k < EarlyReflections::kTapsPerSource; k++)
+  {
+    const auto& ta = a.GetTap(0, k);
+    const double ga = ta.targetGain, gb = b.GetTap(0, k).targetGain;
+    if (std::abs(ga) < 1e-9)
+      continue;
+    // Classes W, C, F are first-order reflections, the others second-order.
+    const double expected = ta.cls <= vr::acoustics::kClassF ? 0.8 : 0.64; // sqrt(1 - 0.36) per reflection
+    worst = std::max(worst, std::abs(gb / ga - expected));
+    compared++;
+  }
+  CHECK(compared >= 24);
+  std::printf("     largest error of the specular gains %.2e\n", worst);
+  CHECK_MSG(worst < 1e-5, "specular gain error %g", worst);
+  // The direct sound is not scattered.
+  CHECK(std::abs(a.GetDirectTap(0, 0).targetGain - b.GetDirectTap(0, 0).targetGain) < 1e-9);
+
+  // The taps of two channels are uncorrelated (normalized cross-correlation of the impulse responses).
+  EarlyDiffuse d;
+  d.Prepare(fs);
+  DiffuseEnvelope env;
+  env.scattering = 0.5;
+  env.energyPerSample = 1e-4;
+  env.midRt = 2.;
+  env.startS = 0.005;
+  env.fadeStartS = 0.15;
+  env.fadeEndS = 0.2;
+  d.Configure(env);
+  d.Snap();
+  const int len = static_cast<int>(0.25 * fs);
+  std::vector<float> ch[2] = { std::vector<float>(len), std::vector<float>(len) };
+  std::vector<float> in(EarlyDiffuse::kMaxChunk, 0.f), zero(EarlyDiffuse::kMaxChunk, 0.f);
+  for (int pos = 0; pos < len; pos += EarlyDiffuse::kMaxChunk)
+  {
+    float* out[2] = { ch[0].data() + pos, ch[1].data() + pos };
+    in[0] = pos == 0 ? 1.f : 0.f;
+    d.Process(in.data(), in.data(), out, 2, std::min(EarlyDiffuse::kMaxChunk, len - pos));
+  }
+  double e0 = 0., e1 = 0., x = 0.;
+  for (int i = 0; i < len; i++) { e0 += ch[0][i] * ch[0][i]; e1 += ch[1][i] * ch[1][i]; x += ch[0][i] * ch[1][i]; }
+  const double corr = x / std::sqrt(e0 * e1);
+  std::printf("     correlation between two channels %.3f\n", corr);
+  CHECK_MSG(std::abs(corr) < 0.15, "correlation %.3f", corr);
+}
+
+TEST_CASE("Early diffuse field: changing scattering and level while audio plays makes no click")
+{
+  constexpr double fs = 48000.;
+  ReverbSettings s;
+  ReverbEngine engine;
+  engine.SetSettings(s);
+  engine.Prepare(fs);
+  const int block = 64;
+  std::vector<float> inL(block), inR(block), outL(block), outR(block), all;
+  double phase = 0.;
+  for (int b = 0; b < 900; b++)
+  {
+    if (b >= 100 && b < 300) { s.scattering = 0.2 + 0.8 * (b - 100) / 200.; engine.SetSettings(s); } // automation
+    if (b == 400) { s.scattering = 0.; engine.SetSettings(s); }      // jumps: off, on, level
+    if (b == 550) { s.scattering = 1.; engine.SetSettings(s); }
+    if (b == 700) { s.diffuseGain = 2.; engine.SetSettings(s); }
+    if (b == 800) { s.room.width *= 1.5; engine.SetSettings(s); }   // room change
+    for (int i = 0; i < block; i++)
+    {
+      inL[i] = inR[i] = static_cast<float>(0.5 * std::sin(phase));
+      phase += 2. * 3.14159265358979 * 220. / fs;
+    }
+    engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+    for (int i = 0; i < block; i++)
+      all.push_back(outL[i]);
+  }
+  const double d2 = MaxSecondDifference(all, 21 * block);
+  std::printf("     largest second difference %.4f\n", d2);
+  CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
 }

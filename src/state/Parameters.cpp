@@ -115,6 +115,14 @@ void InitParameters(iplug::IPluginBase& plugin)
   plugin.GetParam(kLateLevel)->InitGain("Late", 0., -70., 6., 0.1);
   plugin.GetParam(kEarlyLevel)->SetDisplayFunc(dbOrOff);
   plugin.GetParam(kLateLevel)->SetDisplayFunc(dbOrOff);
+  // Early diffuse field (1.3): defaults from dsp::ReverbSettings. States saved before 1.3
+  // load these defaults too, so they gain the early diffuse field.
+  {
+    const dsp::ReverbSettings defaults;
+    plugin.GetParam(kScattering)->InitDouble("Scattering", 100. * defaults.scattering, 0., 100., 1., "%");
+    plugin.GetParam(kDiffuseLevel)->InitGain("Diffuse", 20. * std::log10(defaults.diffuseGain), -70., 6., 0.1);
+    plugin.GetParam(kDiffuseLevel)->SetDisplayFunc(dbOrOff);
+  }
 
   static const char* kSurfaceNames[3] = { "Walls", "Ceiling", "Floor" };
   for (int k = 0; k < dsp::kNumDecayBands; k++)

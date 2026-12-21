@@ -5,6 +5,7 @@ add_library(VibeReverbDsp STATIC
   ../src/dsp/ReverbEngine.cpp
   ../src/dsp/ReflectionEq.cpp
   ../src/dsp/EarlyReflections.cpp
+  ../src/dsp/EarlyDiffuse.cpp
   ../src/dsp/ParametricEq.cpp
 )
 target_include_directories(VibeReverbDsp PUBLIC ../src)
