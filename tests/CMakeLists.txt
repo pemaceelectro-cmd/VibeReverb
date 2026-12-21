@@ -1,6 +1,7 @@
 # VibeReverb DSP tests: plain C++, no iPlug2 dependency.
 add_library(VibeReverbDsp STATIC
   ../src/dsp/AttenuationEq.cpp
+  ../src/dsp/DesignWorker.cpp
   ../src/dsp/Fdn.cpp
   ../src/dsp/ReverbEngine.cpp
   ../src/dsp/ReflectionEq.cpp

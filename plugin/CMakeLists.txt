@@ -16,6 +16,7 @@ iplug_add_plugin(VibeReverb
     ${VR_SRC_DIR}/dsp/DecayBands.h
     ${VR_SRC_DIR}/dsp/AttenuationEq.h ${VR_SRC_DIR}/dsp/AttenuationEq.cpp
     ${VR_SRC_DIR}/dsp/Fdn.h ${VR_SRC_DIR}/dsp/Fdn.cpp
+    ${VR_SRC_DIR}/dsp/DesignWorker.h ${VR_SRC_DIR}/dsp/DesignWorker.cpp
     ${VR_SRC_DIR}/dsp/ReverbEngine.h ${VR_SRC_DIR}/dsp/ReverbEngine.cpp
     ${VR_SRC_DIR}/dsp/ReflectionEq.h ${VR_SRC_DIR}/dsp/ReflectionEq.cpp
     ${VR_SRC_DIR}/dsp/EarlyReflections.h ${VR_SRC_DIR}/dsp/EarlyReflections.cpp

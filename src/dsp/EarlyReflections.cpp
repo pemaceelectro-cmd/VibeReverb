@@ -337,10 +337,12 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
 
   // Class filters: reflection factors of the surfaces hit and air absorption over
   // the mean path length of the class.
+  ClassTargets targets;
+  targets.freqs = freqs;
   for (int cls = 0; cls < kNumReflectionClasses; cls++)
   {
     const double meanDist = classCount[cls] > 0 ? classDist[cls] / classCount[cls] : 0.;
-    BandArray targetDb {};
+    BandArray& targetDb = targets.db[cls];
     for (int b = 0; b < kNumDecayBands; b++)
     {
       double db = 0.;
@@ -352,19 +354,30 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
       db -= AirAttenuationDbPerMetre(freqs[b], room.temperatureC, room.humidityPct) * meanDist;
       targetDb[b] = db;
     }
-    mDesigns[cls] = ReflectionEqDesigner::Design(freqs, targetDb, mFs);
   }
-  // New class filters: at once after a reset, otherwise crossfaded in Process()
-  // (a jump of the coefficients of a running filter clicks).
-  if (snap)
+  if (snap || !mDeferDesigns)
   {
-    LoadClassBank(mBankActive);
-    mBankFade = 1.f;
-    mBankPending = false;
+    // The designs (most of the cost of Configure) are made here.
+    mClassTargetsReady = false;
+    DesignClasses(targets, mFs, mDesigns);
+    // New class filters: at once after a reset, otherwise crossfaded in Process()
+    // (a jump of the coefficients of a running filter clicks).
+    if (snap)
+    {
+      LoadClassBank(mBankActive);
+      mBankFade = 1.f;
+      mBankPending = false;
+    }
+    else
+    {
+      mBankPending = true;
+    }
   }
   else
   {
-    mBankPending = true;
+    // Left to the caller (TakeClassTargets, then SetClassDesigns).
+    mClassTargets = targets;
+    mClassTargetsReady = true;
   }
 
   // Direct path: air absorption over the mean direct distance, kept in proportion
@@ -388,6 +401,27 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
     mDirectFade = 1.f;
   }
   return info;
+}
+
+void EarlyReflections::DesignClasses(const ClassTargets& targets, double fs, ClassDesigns& out)
+{
+  for (int cls = 0; cls < kNumReflectionClasses; cls++)
+    out[cls] = ReflectionEqDesigner::Design(targets.freqs, targets.db[cls], fs);
+}
+
+bool EarlyReflections::TakeClassTargets(ClassTargets& out)
+{
+  if (!mClassTargetsReady)
+    return false;
+  out = mClassTargets;
+  mClassTargetsReady = false;
+  return true;
+}
+
+void EarlyReflections::SetClassDesigns(const ClassDesigns& designs)
+{
+  mDesigns = designs;
+  mBankPending = true; // crossfaded in by Process()
 }
 
 namespace {

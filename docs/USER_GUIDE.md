@@ -153,7 +153,7 @@ A peak meter per output channel shows every channel of the format.
 * **Line diffusion:** an all-pass filter in each delay line of the tail. It makes the echoes denser at the start of the tail, which smooths the attack of the reverb in small rooms. High values make the decay time slightly less exact in the low frequencies. 0 % gives plain delay lines (the sound of version 1.0). Default 50 %.
 * **CPU:** the share of the real-time budget used by the plug-in.
 
-Typical CPU use, at 48 kHz on one modern core: about 3 % in stereo with 16 lines, 4.4 % in 5.1, 6 % in 7.1, 4 % in binaural.
+Typical CPU use, at 48 kHz on one modern core: about 3 % in stereo with 16 lines, 4.4 % in 5.1, 6 % in 7.1, 4 % in binaural. Twice that at 96 kHz. Automating the size or the positions costs more while they move, because every reflection glides to its new place; the filter designs that follow a change are made on a background thread, and a change of width or level alone costs nothing extra.
 
 ## 11. Visualize tab
 

@@ -34,13 +34,18 @@
 //
 // Independent of iPlug2. Settings may change every block: the derived data
 // (geometry, reflections, decay times, filter designs) are recomputed at most
-// every kDesignInterval samples while values move, continuous values are
-// smoothed, and FDN order changes crossfade between two network instances.
+// every kDesignIntervalS while values move, continuous values are smoothed, and
+// FDN order changes crossfade between two network instances. Only what a change
+// affects is recomputed: a level or the width touches no geometry, a decay time
+// no reflection. With EnableDesignWorker(), the heavy filter designs (FDN
+// attenuation filters, reflection class filters) are made on a worker thread
+// (DesignWorker.h) instead of the audio thread.
 #pragma once
 
 #include "acoustics/Room.h"
 #include "dsp/Allpass.h"
 #include "dsp/AttenuationEq.h"
+#include "dsp/DesignWorker.h"
 #include "dsp/DelayLine.h"
 #include "dsp/EarlyDiffuse.h"
 #include "dsp/EarlyReflections.h"
@@ -48,6 +53,7 @@
 #include "spatial/MicArray.h"
 
 #include <array>
+#include <memory>
 #include <vector>
 
 namespace vr::dsp {
@@ -94,7 +100,9 @@ public:
   static constexpr double kMaxPreDelayMs = 500.;
   static constexpr double kMaxEarlyDelayS = 1.2;  // longest order-2 path (largest room)
   static constexpr double kMaxLateDelayS = 1.;
-  static constexpr int kDesignInterval = 256;     // samples between redesigns while values move
+  // Time between recomputations while values move: 256 samples at 48 kHz, the
+  // same time at every sample rate (so that 96 kHz does not cost twice as much).
+  static constexpr double kDesignIntervalS = 256. / 48000.;
 
   /** Allocates everything for this sample rate. Not real-time safe. */
   void Prepare(double sampleRate);
@@ -104,6 +112,30 @@ public:
 
   /** New target settings; applied smoothly by Process(). */
   void SetSettings(const ReverbSettings& settings);
+
+  /**
+   * Starts a worker thread for the filter designs (DesignWorker.h). Not real-time
+   * safe: call it once, outside the audio thread. Without it, or while
+   * SetUseDesignWorker(false), the designs are made on the calling thread, and
+   * a render does not depend on thread timing (tests, offline bounce).
+   */
+  void EnableDesignWorker();
+  /** Uses the worker (if enabled) or not, from the next block. Real-time safe. */
+  void SetUseDesignWorker(bool use);
+  bool UsesDesignWorker() const { return mUseWorker && mWorker != nullptr; }
+
+  /** Counts of the expensive steps on the audio thread (for the tests and the benchmark). */
+  struct Stats
+  {
+    unsigned derivedUpdates = 0;  // UpdateDerived calls
+    unsigned earlyConfigures = 0; // geometry: image sources, taps (EarlyReflections::Configure)
+    unsigned fdnDesigns = 0;      // FDN attenuation designs made here
+    unsigned fdnRequests = 0;     // FDN attenuation designs sent to the worker
+    unsigned classRequests = 0;   // class-filter designs sent to the worker
+  };
+  const Stats& GetStats() const { return mStats; }
+  /** Designs the worker has finished (0 without one; for the tests). */
+  unsigned WorkerDesignCount() const { return mWorker ? mWorker->DesignCount() : 0; }
 
   /** Renders the wet signal, first two output channels (overwrites wetL/wetR). In-place use is allowed. */
   void Process(const float* inL, const float* inR, float* wetL, float* wetR, int nFrames)
@@ -176,15 +208,46 @@ private:
 
   void ProcessChunk(const float* inL, const float* inR, float* const* wet, float* const* dry, int pos, int n);
   void UpdateLateMatrices(const MicArray& array, double speedOfSound);
-  void UpdateDerived(bool snap);
+  // What a settings change affects (SetSettings), most expensive first. Each
+  // includes the ones below it.
+  enum : unsigned
+  {
+    kChangeGeometry = 1, // room, positions, array, band frequencies: image sources, taps, matrices
+    kChangeDecay = 2,    // decay times: RT60 per band, late level
+    kChangeLate = 4,     // late and diffuse levels: late gain, diffuse envelope
+    kChangeMix = 8,      // early level, width, diffusion, modulation depth: plain values
+    kChangeAll = 15
+  };
+  static unsigned Changes(const ReverbSettings& a, const ReverbSettings& b);
+  void UpdateDerived(unsigned changes, bool snap);
+  void RequestRedesign(Fdn& fdn);
+  void PostClassTargets();
+  void ReceiveDesigns();
   void UpdateSmoothed(int n, bool snap);
   void Redesign(Fdn& fdn);
   void ConfigureFdn(Fdn& fdn, bool snap);
 
   double mFs = 48000.;
   ReverbSettings mTarget;
-  bool mTargetChanged = true;
+  unsigned mChanges = kChangeAll; // parts of the derived data waiting for an update
   int mSamplesSinceDerived = 0;
+  int mDesignInterval = 256;      // kDesignIntervalS in samples
+
+  // Room values kept from the last geometry update, for the cheaper updates.
+  struct RoomCache
+  {
+    double volume = 1., meanFreePath = 1., speedOfSound = 343., sourcePower = 1.;
+  };
+  RoomCache mRoom;
+
+  // Worker thread for the filter designs.
+  std::unique_ptr<DesignWorker> mWorker;
+  bool mUseWorker = true;
+  unsigned mEpoch = 0;             // incremented when results in flight become invalid
+  unsigned mFdnRequestId = 0, mFdnAppliedId = 0;
+  unsigned mClassRequestId = 0, mClassAppliedId = 0;
+  bool mForceRedesign = false;     // an FDN design was lost when the worker was turned off
+  Stats mStats;
 
   Derived mDerived;   // targets computed from mTarget
   Derived mSmoothed;  // smoothed values used by the processing
