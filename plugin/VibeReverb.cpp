@@ -213,16 +213,19 @@ int VibeReverb::UnserializeState(const IByteChunk& chunk, int startPos)
   DefaultParamValues();
   const int paramsPos = pos;
   int end = UnserializeParams(chunk, pos);
-  // Before version 3 the slots of Mix and Unused1 held the Dry and Wet levels in dB:
-  // read them raw (the Mix parameter has clamped them) and convert.
+  // In version 3 only, the Dry slot held a Mix value in % and the Wet slot was unused:
+  // read Mix raw (the Dry parameter has clamped it) and convert it to the same gains.
+  // Versions 1 and 2 stored Dry and Wet in dB, exactly as now.
   auto rawParam = [&chunk, paramsPos](int index, double fallback) {
     double v = fallback;
     return chunk.Get(&v, paramsPos + index * static_cast<int>(sizeof(double))) < 0 ? fallback : v;
   };
-  if (version < 3)
+  if (version == 3)
   {
-    GetParam(vr::kMix)->Set(vr::MixFromDryWetDb(rawParam(vr::kMix, 0.), rawParam(vr::kUnused1, -12.)));
-    GetParam(vr::kUnused1)->Set(0.);
+    double dryDb = vr::kDefaultDryDb, wetDb = vr::kDefaultWetDb;
+    vr::DryWetDbFromMix(rawParam(vr::kDry, 25.), dryDb, wetDb);
+    GetParam(vr::kDry)->Set(dryDb);
+    GetParam(vr::kWet)->Set(wetDb);
   }
   if (end < 0)
     return chunk.Size();
@@ -247,10 +250,13 @@ int VibeReverb::UnserializeState(const IByteChunk& chunk, int startPos)
     }
     if (end < 0)
       return chunk.Size();
-    if (version < 3 && static_cast<int>(other.size()) > vr::kUnused1)
+    // The slot holds normalized values (0..1). In version 3 the Dry slot held Mix (0..100 %, linear).
+    if (version == 3 && static_cast<int>(other.size()) > vr::kWet)
     {
-      other[vr::kMix] = vr::MixFromDryWetDb(other[vr::kMix], other[vr::kUnused1]);
-      other[vr::kUnused1] = 0.;
+      double dryDb = vr::kDefaultDryDb, wetDb = vr::kDefaultWetDb;
+      vr::DryWetDbFromMix(std::clamp(other[vr::kDry], 0., 1.) * 100., dryDb, wetDb);
+      other[vr::kDry] = GetParam(vr::kDry)->ToNormalized(dryDb);
+      other[vr::kWet] = GetParam(vr::kWet)->ToNormalized(wetDb);
     }
     mActiveSlot = active;
     mSlots[1 - active] = std::move(other);
@@ -1518,7 +1524,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
   // Mix page: levels and the dry signal options.
   {
     auto& page = mPages[kMixPage];
-    static const int mixKnobs[] = { vr::kMix, vr::kEarlyLevel, vr::kDiffuseLevel, vr::kLateLevel, vr::kPreDelay, vr::kSpatialization, vr::kWidth };
+    static const int mixKnobs[] = { vr::kDry, vr::kWet, vr::kEarlyLevel, vr::kDiffuseLevel, vr::kLateLevel, vr::kPreDelay, vr::kSpatialization, vr::kWidth };
     static constexpr int nMix = static_cast<int>(sizeof(mixKnobs) / sizeof(mixKnobs[0]));
     page.push_back(place(new ITextControl(IRECT(), "Levels", th::Title().WithAlign(EAlign::Near), COLOR_TRANSPARENT),
                          [content](const IRECT& b) { return content(b).GetFromTop(26.f); }));
@@ -1528,6 +1534,10 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
         return content(b).GetReducedFromTop(32.f).GetFromTop(th::kStripHeight - 2.f * th::kGrid)
           .GetFromLeft(std::min(96.f * nMix, content(b).W())).SubRectHorizontal(nMix, i).GetHPadded(-4.f);
       }));
+      if (mixKnobs[i] == vr::kDry)
+        page.back()->SetTooltip("Level of the dry signal. Fully left (-inf) for an aux send, where only the reverb comes back");
+      if (mixKnobs[i] == vr::kWet)
+        page.back()->SetTooltip("Level of the reverb, independent of the dry signal");
       if (mixKnobs[i] == vr::kDiffuseLevel)
         page.back()->SetTooltip("Early diffuse field: the sound scattered by the surfaces, from the direct sound until the "
                                 "late reverb takes over. Its amount follows Scattering (Materials tab)");
@@ -1541,7 +1551,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
     page.push_back(place(new EnumMenu(IRECT(), vr::kDryMode, "Dry", true), row(1)));
     page.back()->SetTooltip("Spatialized: the dry signal as the microphones hear it. Raw input: the input unchanged (classic insert use)");
     page.push_back(place(new EnumMenu(IRECT(), vr::kDirectInWet, "Direct sound in wet", true), row(2)));
-    page.back()->SetTooltip("On: the spatialized direct sound is also part of the wet signal (useful at 100 % wet, with the dry path off)");
+    page.back()->SetTooltip("On: the spatialized direct sound is also part of the wet signal (useful with Dry at -inf)");
     page.push_back(place(new ITextControl(IRECT(),
                                           "Signal path: input -> room (direct sound, early reflections, late reverb) -> "
                                           "Dry EQ and Wet EQ -> Dry and Wet levels -> output.",
@@ -1587,7 +1597,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
 
   // --- Always-visible knob strip ---
   static const int stripParams[] = {
-    vr::kInputGain, vr::kMix, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kDecay, vr::kSize, vr::kWidth, vr::kOutputGain
+    vr::kInputGain, vr::kDry, vr::kWet, vr::kEarlyLevel, vr::kLateLevel, vr::kPreDelay, vr::kDecay, vr::kSize, vr::kWidth, vr::kOutputGain
   };
   constexpr int nKnobs = static_cast<int>(sizeof(stripParams) / sizeof(stripParams[0]));
   for (int i = 0; i < nKnobs; i++)
@@ -1620,10 +1630,8 @@ void VibeReverb::OnReset()
 
   mInputGain.Reset(DBToAmp(GetParam(vr::kInputGain)->Value()));
   mOutputGain.Reset(DBToAmp(GetParam(vr::kOutputGain)->Value()));
-  double dry = 1., wet = 0.;
-  vr::MixGains(GetParam(vr::kMix)->Value(), dry, wet);
-  mDryGain.Reset(dry);
-  mWetGain.Reset(wet);
+  mDryGain.Reset(vr::LevelGain(GetParam(vr::kDry)->Value()));
+  mWetGain.Reset(vr::LevelGain(GetParam(vr::kWet)->Value()));
 
   for (int e = 0; e < 2; e++)
   {
@@ -1656,12 +1664,9 @@ void VibeReverb::ProcessBlock(sample** inputs, sample** outputs, int nFrames)
 
   mInputGain.SetTarget(DBToAmp(GetParam(vr::kInputGain)->Value()));
   mOutputGain.SetTarget(DBToAmp(GetParam(vr::kOutputGain)->Value()));
-  {
-    double dryTarget = 1., wetTarget = 0.;
-    vr::MixGains(GetParam(vr::kMix)->Value(), dryTarget, wetTarget);
-    mDryGain.SetTarget(dryTarget);
-    mWetGain.SetTarget(wetTarget);
-  }
+  // Dry and Wet are independent levels, smoothed over 20 ms so automation does not click.
+  mDryGain.SetTarget(vr::LevelGain(GetParam(vr::kDry)->Value()));
+  mWetGain.SetTarget(vr::LevelGain(GetParam(vr::kWet)->Value()));
   vr::dsp::ReverbSettings settings = ReadSettings();
   settings.stereoSource = NInChansConnected() > 1;
   mEngine.SetSettings(settings);

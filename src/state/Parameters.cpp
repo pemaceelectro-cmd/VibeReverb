@@ -22,24 +22,18 @@ void InitParameters(iplug::IPluginBase& plugin)
   // Levels in dB. The lowest value means "off" (-inf) for Dry and Wet.
   plugin.GetParam(kInputGain)->InitGain("Input", 0., -24., 24., 0.1);
   plugin.GetParam(kOutputGain)->InitGain("Output", 0., -24., 24., 0.1);
-  plugin.GetParam(kMix)->InitPercentage("Mix", kDefaultMixPct);
-  plugin.GetParam(kMix)->SetDisplayFunc([](double value, WDL_String& str) {
-    if (value <= 0.05)
-      str.Set("Dry");
-    else if (value >= 99.95)
-      str.Set("Wet");
-    else
-      str.SetFormatted(32, "%.0f", value);
-  });
-  plugin.GetParam(kUnused1)->InitDouble("Unused", 0., 0., 1., 1., "", IParam::kFlagCannotAutomate);
+  plugin.GetParam(kDry)->InitGain("Dry", kDefaultDryDb, kLevelOffDb, 6., 0.1);
+  plugin.GetParam(kWet)->InitGain("Wet", kDefaultWetDb, kLevelOffDb, 6., 0.1);
 
-  // Show "-inf" at the bottom of the Early and Late ranges, where the path is muted.
+  // Show "-inf" at the bottom of the level ranges, where the path is muted.
   auto dbOrOff = [](double value, WDL_String& str) {
     if (value <= -69.95)
       str.Set("-inf");
     else
       str.SetFormatted(32, "%.1f", value);
   };
+  plugin.GetParam(kDry)->SetDisplayFunc(dbOrOff);
+  plugin.GetParam(kWet)->SetDisplayFunc(dbOrOff);
 
   // Times and multipliers. Exponential shapes give finer control at small values.
   plugin.GetParam(kPreDelay)->InitDouble("Pre-delay", 0., 0., 500., 0.1, "ms", 0, "",
