@@ -6,7 +6,13 @@
 //    \-> pre-delay -+-> early reflections (image sources), per capsule ---------+
 //                   |                                                           +-> capsules -> L/R -> width -> wet
 //                   +-> late delay -> diffusion -> FDN (3 decorrelated outputs)  |
-//                        -> late gain -> all-pass -> coherence mix (2 bands) ----+
+//                   |    -> late gain -+-> all-pass -> coherence mix (2 bands) --+
+//                   +-> early diffuse field (taps) -+
+//
+// The early diffuse field (EarlyDiffuse.h) is the scattered energy of the room:
+// it starts at the direct sound, grows with the number of reflections, and fades
+// out while the FDN builds up. It shares the FDN's output path (one signal per
+// decorrelated late channel), so it gets the same coherence between capsules.
 //
 // Each capsule of the array gets the direct sound and the image sources with
 // its own delay and pattern gain, and one diffuse late signal whose coherence
@@ -36,6 +42,7 @@
 #include "dsp/Allpass.h"
 #include "dsp/AttenuationEq.h"
 #include "dsp/DelayLine.h"
+#include "dsp/EarlyDiffuse.h"
 #include "dsp/EarlyReflections.h"
 #include "dsp/Fdn.h"
 #include "spatial/MicArray.h"
@@ -75,6 +82,8 @@ struct ReverbSettings
   double preDelayMs = 0.;
   double earlyGain = 1.;           // linear
   double lateGain = 1.;            // linear
+  double scattering = 0.2;         // early diffuse field: scattering coefficient of the surfaces, 0..1 (0 = off)
+  double diffuseGain = 1.;         // early diffuse field level, linear
   double spatialization = 0.;      // 0 = normalized propagation, 1 = fully spatialized
   double width = 1.;               // 0 = mono, 1 = natural, 2 = extra wide
 };
@@ -130,8 +139,16 @@ public:
   double GetLateCoherence(int a, int b, bool high) const { return high ? mCohHigh[a][b] : mCohLow[a][b]; }
   double GetCrossoverHz() const { return mDerived.crossoverHz; }
 
-  /** Renders only the early or only the late part (for the tests). */
-  void SetPartsEnabled(bool early, bool late) { mEarlyOn = early; mLateOn = late; }
+  /** The early diffuse field, and its current envelope (for tests and display). */
+  const EarlyDiffuse& GetDiffuse() const { return mDiffuse; }
+  const DiffuseEnvelope& GetDiffuseEnvelope() const { return mDerived.diffuse; }
+
+  /**
+   * Renders only some parts (for the tests). The early diffuse field follows
+   * both by default: on only when the early reflections and the late reverb are.
+   */
+  void SetPartsEnabled(bool early, bool late) { SetPartsEnabled(early, late, early && late); }
+  void SetPartsEnabled(bool early, bool late, bool diffuse) { mEarlyOn = early; mLateOn = late; mDiffuseOn = diffuse; }
 
 private:
   /** Values computed from the settings that the audio processing follows. */
@@ -152,6 +169,9 @@ private:
     double mix[spatial::kNumOutputs][kMaxCapsules] {};
     double mixLp[spatial::kNumOutputs][kMaxCapsules] {};
     double shadowHz = 1248.;  // corner of the head-shadow low-pass (2c / a)
+    double midRt = 1.;        // mid-band decay time (bands 5 to 9, geometric mean)
+    DiffuseEnvelope diffuse;  // early diffuse field
+    double diffuseCentroidS = 0.; // energy centroid of the early diffuse field (physical time)
   };
 
   void ProcessChunk(const float* inL, const float* inR, float* const* wet, float* const* dry, int pos, int n);
@@ -194,7 +214,15 @@ private:
   std::array<std::array<Allpass, 2>, kMaxCapsules> mOutAllpass;
   float mDiffusionGain = 0.f;
   float mWidth = 1.f;
-  bool mEarlyOn = true, mLateOn = true;
+  bool mEarlyOn = true, mLateOn = true, mDiffuseOn = true;
+  int mLateChannels = 2; // late channels processed by the previous chunk
+
+  // Early diffuse field: its taps read the FDN's input before the late delay.
+  EarlyDiffuse mDiffuse;
+  bool mDiffuseSpectrumDirty = true;
+  double mDiffuseSpectrumCentroid = 0.; // centroid of the current spectrum
+  int mSamplesSinceDiffuseSpectrum = 0;
+  void UpdateDiffuseSpectrum();
 
   // Late-field coherence and capsule mixes (current values, ramped per chunk).
   float mLateLow[kMaxCapsules][kMaxCapsules] {};
@@ -210,8 +238,8 @@ private:
   double mCohHigh[kMaxCapsules][kMaxCapsules] {};
 
   // Scratch buffers (allocated in Prepare).
-  std::vector<float> mPreL, mPreR, mBufL, mBufR;
-  std::array<std::vector<float>, kMaxCapsules> mLate, mFade, mEarlyCap, mDirectCap;
+  std::vector<float> mPreL, mPreR, mBufL, mBufR, mDiffInL, mDiffInR;
+  std::array<std::vector<float>, kMaxCapsules> mLate, mFade, mEarlyCap, mDirectCap, mDiffOut;
 };
 
 } // namespace vr::dsp

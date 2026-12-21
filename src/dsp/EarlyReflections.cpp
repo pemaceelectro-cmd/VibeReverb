@@ -111,8 +111,10 @@ void EarlyReflections::AssignSlots(int source, const acoustics::ImageList& list,
 }
 
 EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray& freqs, bool stereoSource,
-                                      double spatialization, const spatial::ArraySettings& mics, bool snap)
+                                      double spatialization, const spatial::ArraySettings& mics, bool snap, double scattering)
 {
+  // Specular share of each reflection's energy: the rest is scattered (early diffuse field).
+  const double specular = std::sqrt(1. - std::clamp(scattering, 0., 0.99)); // amplitude per reflection
   const RoomGeometry g = MakeGeometry(room);
   const double c = SpeedOfSound(room.temperatureC);
   const int previousCount = mArray.count;
@@ -245,7 +247,7 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
         if (snap)
           tap.cls = tap.nextCls;
         tap.capsule = k;
-        const double source = emitted(img.facing, dir);
+        const double source = emitted(img.facing, dir) * (img.order == 1 ? specular : specular * specular);
         setTap(tap, caps[k].PathFrom(dist, dir), live ? info.commonGain * source * caps[k].GainFor(dir) / dist : 0., 1.f);
         if (live)
         {
@@ -288,7 +290,7 @@ EarlyInfo EarlyReflections::Configure(const RoomSettings& room, const BandArray&
         const double dist = std::max(0.05, toPos.Length());
         const Vec3 dir = toPos * (1. / dist);
         const Vec3 facing = isDirect ? g.sourceFacing : (imageOf[h] >= 0 ? images[imageOf[h]].facing : g.sourceFacing);
-        const double source = emitted(facing, dir);
+        const double source = emitted(facing, dir) * (isDirect ? 1. : specular);
         const double phi = std::asin(std::clamp(dir.z, -1., 1.)) * kDeg;
         double theta = std::atan2(dir.Dot(right), dir.Dot(front)) * kDeg;
         if (theta > 90.) theta = 180. - theta;

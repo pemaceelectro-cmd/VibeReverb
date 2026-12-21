@@ -92,6 +92,7 @@ public:
   /** Average and shortest line lengths at Size = 1, in samples. */
   double BaseMeanDelay() const;
   double ShortestBaseDelay() const;
+  double LongestBaseDelay() const;
 
   /** Computes the attenuation filters of every line for its target delay. */
   void ApplyDesign(const AttenuationDesign& design);

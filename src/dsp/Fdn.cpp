@@ -141,6 +141,14 @@ double Fdn::ShortestBaseDelay() const
   return m;
 }
 
+double Fdn::LongestBaseDelay() const
+{
+  double m = mBase[0];
+  for (int i = 1; i < mOrder; i++)
+    m = std::max(m, mBase[i]);
+  return m;
+}
+
 double Fdn::MeanDelay() const
 {
   double sum = 0.;

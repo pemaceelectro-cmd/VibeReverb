@@ -95,6 +95,8 @@ The line under the plan gives the size, the volume, the mid-frequency RT60 and t
 
 Choose a material for the walls, the ceiling and the floor from a library of 22 (concrete, plaster, stone, wood, glass, carpet, curtains, audience, pews, and so on). Each material is a set of absorption coefficients per frequency. You can also edit the 12 coefficients of a surface by hand. The tab shows the resulting RT60 per band (Eyring or Sabine formula, chosen on the Decay tab), so you can see at once how a material changes the decay.
 
+**Scattering** (0 to 100 %, default 20 %) is the share of the sound that the surfaces scatter at each reflection instead of reflecting it like a mirror. The scattered sound forms the **early diffuse field**: it starts with the direct sound, grows as the reflections pile up, and fades out while the late reverb builds up, so there is no gap between the first reflections and the tail. More scattering gives a smoother, denser start and slightly weaker discrete echoes; 0 % turns the diffuse field off (the reverb of version 1.2).
+
 ## 6. Decay tab
 
 The late reverb's decay time (RT60) is set on **12 bands** whose frequencies you can move (Ctrl+drag a band on the graph, or type its frequency).
@@ -133,7 +135,7 @@ Two 12-band parametric equalizers: one on the **dry** path and one on the **wet*
 | Control | What it does |
 |---|---|
 | Mix | Balance between the dry signal and the reverb: 0 % (*Dry*) is the dry signal only, 100 % (*Wet*) the reverb only. The law keeps the power constant: at 50 % both are 3 dB down. |
-| Early, Late | Levels of the early reflections and of the late tail, inside the reverb. |
+| Early, Diffuse, Late | Levels of the early reflections, of the early diffuse field (see *Scattering*, section 5) and of the late tail, inside the reverb. |
 | Pre-delay | Extra delay before the reverb. |
 | Spatialization | How much of the room's distance delay and level the dry signal gets (see section 7). |
 | Width | Stereo width of the reverb. |

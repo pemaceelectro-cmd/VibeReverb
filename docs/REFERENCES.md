@@ -42,6 +42,7 @@ Some sources were not consulted in full but are cited for the method they introd
 | Time-varying feedback matrix: slow plane rotations between pairs of lines, before the Householder matrix (1.1) | `src/dsp/Fdn.cpp` | Schlecht & Habets 2015 [44] |
 | Schroeder all-pass in each FDN line, inside the feedback loop (1.1) | `src/dsp/Fdn.cpp` | Schroeder 1962 [17]; Gardner 1992 [45]; Dattorro 1997 [18] |
 | Source orientation and directivity: first-order pattern on the direct path and each image source, heading mirrored with the image; late level scaled by the radiated power (1.2) | `src/acoustics/Room.h`, `src/acoustics/ImageSources.h`, `src/dsp/EarlyReflections.cpp` | Allen & Berry 1979 [1]; Hopkins & Stryker 1948 [46]; Savioja et al. 1999 [47] |
+| Early diffuse field: fixed sparse tapped delay line, gains from the scattered share 1 − (1 − s)ⁿ of the diffuse field, faded into the FDN; specular images reduced by (1 − s)ⁿ (1.3) | `src/dsp/EarlyDiffuse.cpp`, `src/dsp/ReverbEngine.cpp`, `src/dsp/EarlyReflections.cpp` | Schroeder 1962 [17]; Moorer 1979 [48]; Kuttruff [4]; ISO 17497-1 [49] |
 | Late level and start time from the room (diffuse-field energy, mixing time) | `src/dsp/ReverbEngine.cpp` | Kuttruff [4] (diffuse-field energy density) |
 | Click-free changes: parameter smoothing and crossfades of structural changes | `src/dsp/ReverbEngine.cpp`, `src/dsp/Smoother.h` | Standard practice (one-pole smoothing, equal-power crossfade) |
 
@@ -148,3 +149,5 @@ Links: a DOI where the work has one (it leads to the publisher's page), the AES 
 45. W. G. Gardner, "A realtime multichannel room simulator", *J. Acoust. Soc. Am.* 92(4), 1992 (abstract, 124th ASA meeting).
 46. H. F. Hopkins & N. R. Stryker, "A proposed loudness-efficiency rating for loudspeakers and the determination of system power requirements for enclosures", *Proc. IRE* 36(3), 1948.
 47. L. Savioja, J. Huopaniemi, T. Lokki & R. Väänänen, "Creating interactive virtual acoustic environments", *J. Audio Eng. Soc.* 47(9), 1999.
+48. J. A. Moorer, "About this reverberation business", *Computer Music Journal* 3(2), 1979, pp. 13–28.
+49. ISO 17497-1:2004, *Acoustics — Sound-scattering properties of surfaces — Part 1: Measurement of the random-incidence scattering coefficient in a reverberation room*.

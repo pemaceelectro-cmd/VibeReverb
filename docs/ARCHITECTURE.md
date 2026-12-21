@@ -130,7 +130,7 @@ The plan view shows the resulting RT60 curve live. The Decay tab shows the curve
 * For each image the module computes the **arrival time** (fractional delay), the **1/r spreading gain**, the **arrival direction** (azimuth and elevation relative to the listener orientation), and the **list of surfaces hit**.
 * **Reflection filter classes.** An order-2 path hits one of 8 surface combinations: ∅, W, C, F, WW, WC, WF, CF. Each class has one filter whose magnitude is the product of the reflection coefficients √(1−α) per band, fitted by a low-order (4-biquad) version of the graphic EQ design of §5.3, which is enough for the gentle curves of single reflections. Images are summed into **one multi-tap delay per class and per output channel**, then filtered once per class. The cost is 8 filters per output channel, whatever the number of images.
 * **Smoothness.** When the room, the source or the listener moves, the tap delays glide (rate-limited, ≤ 1 sample/sample) and gains are ramped. A large jump crossfades between two tap sets over 30 ms.
-* An optional **early diffusion** control blurs each tap into a short all-pass cluster. It imitates surface scattering, which the pure image-source model lacks.
+* Surface scattering, which the pure image-source model lacks, is rendered by the **early diffuse field** of §5.7 (1.3), not by blurring each tap. With a scattering coefficient *s*, each image keeps the specular share (1 − *s*)ⁿ of its energy (n = its order); the rest goes to the diffuse field.
 
 ### 4.5 Source orientation and directivity (1.2)
 
@@ -190,6 +190,20 @@ A change to room size or delay length never jumps. Each delay line has a **read 
 ### 5.6 Output matrix and channel coherence
 
 The FDN has N line outputs. Each output channel *j* takes a different **orthogonal output vector** cⱼ, built from columns of a Hadamard matrix, so the channels are mutually decorrelated. The mic array (§6) then sets the **target inter-channel coherence** of the late field. Two channels are mixed as `y_L' = a·y_L + b·y_R` with (a, b) chosen per frequency region by a 2-band crossover: spaced omnis are coherent at low frequencies and decorrelated at high frequencies, while coincident cardioids are partially coherent across the whole range. The *Width* control scales the side component afterwards.
+
+### 5.7 Early diffuse field (1.3)
+
+The order-2 image sources are only the specular part of the early response, and the FDN starts around the median order-2 arrival. Between the direct sound and the tail, real rooms are filled by **scattered energy**: at each reflection a share *s* (the scattering coefficient, *Scattering* on the Materials tab) leaves in random directions, and after n reflections the scattered share of the field is 1 − (1 − *s*)ⁿ (Kuttruff; the coefficient of ISO 17497-1).
+
+* **Envelope** (energy per sample, physical time *t*, `src/dsp/EarlyDiffuse.h`):
+  `E(t) = E₀ · e^(−13.8 t / T_mid) · [1 − (1 − s)^n(t)] · W(t)`, with `n(t) = (t − t_direct) · c / l_mean`.
+  E₀ = 4πc / (V·fs) × source power × common gain², the same calibration as the late reverb (§3), so the field starts at zero with the direct sound and rises as reflections accumulate.
+* **Hand-over.** W(t) is a cos² fade that starts when the FDN's first output arrives (late delay + shortest line) and lasts 35 ms + ¼ (longest − shortest line). It mirrors the measured build-up of the tail's energy, so the sum neither dips nor bumps (test: within −1.5/+2 dB of the levels around it, three room sizes).
+* **Rendering.** A sparse tapped delay line (Schroeder 1962, Moorer 1979) with fixed taps: random spacing from 0.4 ms growing by 0.6 % of the tap time, random signs, left and right sources alternately. A tap of local spacing D gets the amplitude √(2·E(t)·D). The taps never move: only their gains change, smoothed (60 ms) and ramped per chunk, so every parameter is click-free.
+* **Channels.** One tap set for all channels: the taps are dealt into 8 groups, and late channel *k* sums the groups with the signs of row *k* of a Sylvester–Hadamard matrix. The channels are mutually uncorrelated at full density for the cost of one set; they join the FDN outputs before the output all-passes, so the array gives them the same coherence as the tail (§5.6).
+* **Spectrum.** The field at time *t* has the spectrum e^(−6.9 t / T60(f)). One 12-band cascade per input, from the FDN's attenuation design taken at the envelope's energy centroid, gives it that colour relative to the mid-band decay already in the tap gains. Filter and taps are linear and time-invariant, so the filter runs before the taps.
+* **Controls.** *Scattering* (0–100 %, default 20 %; 0 turns the field off) and *Diffuse* (level, dB, Mix tab). Both are automatable.
+* **Cost.** About 150 taps in a medium room, whatever the output format; on the development PC the field alone takes about 0.5 to 0.8 % of one core (`VibeReverbTests --bench`).
 
 ---
 

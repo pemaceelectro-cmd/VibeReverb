@@ -121,6 +121,10 @@ enum EParams
   kSourceYaw,         // degrees, 0 = facing the back of the room, positive = turned clockwise (seen from above)
   kSourceDirectivity, // %, 0 = omnidirectional, 100 = cardioid
 
+  // --- Early diffuse field (1.3) ---
+  kScattering,        // %, scattering coefficient of the surfaces (0 = no early diffuse field)
+  kDiffuseLevel,      // dB, early diffuse field
+
   kNumParams
 };
 
