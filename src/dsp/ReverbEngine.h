@@ -203,6 +203,7 @@ private:
     double shadowHz = 1248.;  // corner of the head-shadow low-pass (2c / a)
     double midRt = 1.;        // mid-band decay time (bands 5 to 9, geometric mean)
     DiffuseEnvelope diffuse;  // early diffuse field
+    double lateStartS = 0.;   // time the sound has spent in the room when the FDN takes over (all-pass spread included)
     double diffuseCentroidS = 0.; // energy centroid of the early diffuse field (physical time)
   };
 
@@ -214,8 +215,8 @@ private:
   {
     kChangeGeometry = 1, // room, positions, array, band frequencies: image sources, taps, matrices
     kChangeDecay = 2,    // decay times: RT60 per band, late level
-    kChangeLate = 4,     // late and diffuse levels: late gain, diffuse envelope
-    kChangeMix = 8,      // early level, width, diffusion, modulation depth: plain values
+    kChangeLate = 4,     // late and diffuse levels, input diffusion: late gain, diffuse envelope
+    kChangeMix = 8,      // early level, width, modulation depth: plain values
     kChangeAll = 15
   };
   static unsigned Changes(const ReverbSettings& a, const ReverbSettings& b);
@@ -282,6 +283,12 @@ private:
 
   // Early diffuse field: its taps read the FDN's input before the late delay.
   EarlyDiffuse mDiffuse;
+  // Colour of the FDN's input: the decay per band during the time before the FDN,
+  // whose lines only attenuate the sound from its input on (the late gain holds the
+  // mid-band part). Follows the same updates as the spectrum of the diffuse field.
+  std::array<std::array<Biquad, kEqSections>, 2> mLateEq;
+  float mLateEqGain = 1.f;
+  double mLateColourS = 0.;             // lateStartS of the current colour
   bool mDiffuseSpectrumDirty = true;
   double mDiffuseSpectrumCentroid = 0.; // centroid of the current spectrum
   int mSamplesSinceDiffuseSpectrum = 0;

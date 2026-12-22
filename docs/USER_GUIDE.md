@@ -95,7 +95,7 @@ The line under the plan gives the size, the volume, the mid-frequency RT60 and t
 
 Choose a material for the walls, the ceiling and the floor from a library of 22 (concrete, plaster, stone, wood, glass, carpet, curtains, audience, pews, and so on). Each material is a set of absorption coefficients per frequency. You can also edit the 12 coefficients of a surface by hand. The tab shows the resulting RT60 per band (Eyring or Sabine formula, chosen on the Decay tab), so you can see at once how a material changes the decay.
 
-**Scattering** (0 to 100 %, default 20 %) is the share of the sound that the surfaces scatter at each reflection instead of reflecting it like a mirror. The scattered sound forms the **early diffuse field**: it starts with the direct sound, grows as the reflections pile up, and fades out while the late reverb builds up, so there is no gap between the first reflections and the tail. More scattering gives a smoother, denser start and slightly weaker discrete echoes; 0 % turns the diffuse field off (the reverb of version 1.2).
+**Scattering** (0 to 100 %, default 20 %) is the share of the sound that the surfaces scatter at each reflection instead of reflecting it like a mirror. The scattered sound, together with the reflections beyond the second order, forms the **early diffuse field**: it starts with the direct sound, grows as the reflections pile up, and fades out while the late reverb builds up, so there is no gap between the first reflections and the tail. More scattering gives a smoother, denser start and slightly weaker discrete echoes; values of 40 to 60 % come closest to the dense first instants measured in real halls; 0 % turns the diffuse field off.
 
 ## 6. Decay tab
 

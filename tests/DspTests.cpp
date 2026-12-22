@@ -2536,6 +2536,145 @@ TEST_CASE("Early diffuse field: starts with the direct sound, hands over to the 
   }
 }
 
+TEST_CASE("Tail level: follows the diffuse field of the room in short and long decays")
+{
+  // The all-passes around the FDN spread the sound over some 30 ms without attenuating
+  // it: uncompensated, the tail of a 0.3 s room was 7 dB too loud. And the time before
+  // the FDN must decay per band, not only at the mid-band rate.
+  using namespace vr::acoustics;
+  constexpr double fs = 48000.;
+  for (double rt : { 0.3, 0.6, 3. })
+  {
+    ReverbSettings s = DiffuseTestRoom(rt < 1. ? 0 : 1, 0.2);
+    s.rt60.fill(rt);
+    for (int k = 9; k < kNumDecayBands; k++)
+      s.rt60[k] = 0.6 * rt; // 4 kHz and up decay faster
+    s.mics.type = vr::spatial::ArrayType::AB;
+    s.mics.pattern = 1.; // omni: the whole diffuse field
+    std::vector<float> l, r;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    RenderImpulseResponse(engine, static_cast<int>((rt + 0.3) * fs), l, r);
+    const double volume = MakeGeometry(s.room).Volume(), c = SpeedOfSound(s.room.temperatureC);
+    const double after = engine.GetDiffuseEnvelope().fadeEndS + 0.02;
+    for (int k : { 6, 10 }) // 1 kHz and 6.3 kHz
+    {
+      const double t60 = s.rt60[k];
+      // Band energy of the response in the 0.25 T60 after the hand-over, against that of
+      // the field: E0 exp(-13.8 t / T60) through the same filter (energy = sum of h^2).
+      double got = 0., impulse = 0.;
+      for (const auto* ir : { &l, &r })
+      {
+        Biquad bp;
+        bp.SetCoeffs(DesignBandPass(s.bandFreqs[k], 2., fs));
+        const int i0 = static_cast<int>(after * fs), i1 = i0 + static_cast<int>(0.25 * t60 * fs);
+        for (int i = 0; i < i1; i++)
+        {
+          const double v = bp.Process((*ir)[i]);
+          if (i >= i0)
+            got += 0.5 * v * v;
+        }
+      }
+      Biquad bp;
+      bp.SetCoeffs(DesignBandPass(s.bandFreqs[k], 2., fs));
+      for (int i = 0; i < 48000; i++)
+      {
+        const double v = bp.Process(i == 0 ? 1.f : 0.f);
+        impulse += v * v;
+      }
+      const double rate = 13.8155 / t60;
+      const double field = 4. * kPi * c / (volume * fs) * impulse * fs / rate * (std::exp(-rate * after) - std::exp(-rate * (after + 0.25 * t60)));
+      const double errDb = 10. * std::log10(got / field);
+      std::printf("     T60 %.2f s at %5.0f Hz: tail %+.1f dB from the diffuse field\n", t60, s.bandFreqs[k], errDb);
+      // The all-pass spread is compensated at the mid-band rate: a little off when a band decays in 0.2 s.
+      CHECK_MSG(std::abs(errDb) < 3., "T60 %.2f s at %.0f Hz: %+.1f dB", t60, s.bandFreqs[k], errDb);
+    }
+  }
+}
+
+TEST_CASE("Real rooms: clarity as measured in real rooms of the same size and decay")
+{
+  // Mid-band C80 (350 Hz to 2.8 kHz) of published impulse responses, against the engine
+  // set to the same room, positions and measured T30 (docs/ARCHITECTURE.md, section 12.1,
+  // which also lists the datasets and the rooms that do not fit).
+  using namespace vr::acoustics;
+  constexpr double fs = 48000.;
+  struct Position { Vec3 source, listener; double c80; };
+  struct RealRoom { const char* name; double w, l, h; int sides; double directivity; double t30[kNumOctaves]; Position pos[3]; };
+  static const RealRoom rooms[] = {
+    { "Small room, 86 m3", 5.65, 5.45, 2.8, 0, 1., { 0.48, 0.37, 0.29, 0.27, 0.28, 0.30 },
+      { { { 3.79, 1.68, 1.04 }, { 0.87, 3.69, 1.05 }, 18.1 }, { { 3.79, 1.68, 1.04 }, { 1.45, 4.24, 1.39 }, 18.7 }, { { 3.79, 1.68, 1.04 }, { 2.11, 5.00, 1.71 }, 20.9 } } },
+    { "Racquetball court, 454 m3", 6.1, 12.19, 6.1, 0, 0., { 1.94, 4.37, 5.92, 4.96, 4.61, 3.26 },
+      { { { 3.05, 9.14, 1.52 }, { 1.52, 3.05, 1.52 }, -5.9 }, { { 5.30, 6.70, 1.52 }, { 2.70, 4.50, 1.52 }, -5.8 }, { { 3.05, 6.10, 1.52 }, { 3.05, 1.00, 1.52 }, -6.0 } } },
+    { "Brahmssaal, 750 m3", 7.73, 18.3, 5.3, 0, 1., { 1.68, 1.67, 1.42, 1.18, 1.10, 1.03 },
+      { { { 3.73, 5.10, 1.51 }, { 2.03, 8.20, 1.28 }, 4.3 }, { { 3.73, 5.10, 1.51 }, { 2.20, 12.80, 1.28 }, 2.9 }, { { 3.73, 5.10, 1.51 }, { 2.40, 17.30, 1.28 }, 3.7 } } },
+    { "York Chapter House, 5280 m3", 18.4, 18.4, 22., 8, 0., { 4.95, 5.14, 5.58, 5.21, 4.13, 2.74 },
+      { { { 9.93, 14.29, 1.50 }, { 13.93, 10.93, 1.20 }, -2.6 }, { { 9.93, 14.29, 1.50 }, { 8.75, 2.29, 1.20 }, -5.4 }, { { 9.38, 9.29, 1.50 }, { 9.93, 14.29, 1.20 }, -2.2 } } },
+  };
+#ifdef VR_HAS_SSE_CSR
+  struct CsrGuard // flush denormals, as the audio thread does (much faster)
+  {
+    unsigned int saved = _mm_getcsr();
+    CsrGuard() { _mm_setcsr(saved | 0x8040); }
+    ~CsrGuard() { _mm_setcsr(saved); }
+  } csrGuard;
+#endif
+  for (const RealRoom& real : rooms)
+  {
+    double error = 0.;
+    for (const Position& p : real.pos)
+    {
+      ReverbSettings s;
+      s.room.width = real.w; s.room.length = real.l; s.room.height = real.h;
+      if (real.sides > 0)
+      {
+        s.room.shape.shape = RoomShape::Rotunda;
+        s.room.shape.rotundaSides = real.sides;
+        s.room.shape.vaultRise = 0.;
+      }
+      s.room.source = p.source;
+      s.room.listener = p.listener;
+      s.room.sourceDirectivity = real.directivity;
+      s.stereoSource = false;
+      s.spatialization = 1.;
+      s.mics.type = vr::spatial::ArrayType::AB;
+      s.mics.spacingM = 0.;
+      s.mics.pattern = 1.; // omni, as measured
+      // The same absorption everywhere, from the measured T30 (Eyring inverted, with the air).
+      const RoomGeometry g = MakeGeometry(s.room);
+      const Material measured { "", { real.t30[0], real.t30[1], real.t30[2], real.t30[3], real.t30[4], real.t30[5] } };
+      for (int k = 0; k < kNumDecayBands; k++)
+      {
+        const double air = 4. * AirEnergyAttenuation(s.bandFreqs[k], s.room.temperatureC, s.room.humidityPct) * g.Volume();
+        const double area = 0.161 * g.Volume() / MaterialAbsorptionAt(measured, s.bandFreqs[k]) - air;
+        for (auto& surface : s.room.absorption)
+          surface[k] = std::clamp(1. - std::exp(-area / g.TotalArea()), 0.002, 0.95);
+      }
+      ReverbEngine engine;
+      engine.SetSettings(s);
+      engine.Prepare(fs);
+      const int length = static_cast<int>(fs * (0.3 + 0.8 * real.t30[3]));
+      std::vector<float> in(length, 0.f), wetL(length), wetR(length), dryL(length), dryR(length);
+      in[0] = 1.f;
+      engine.Process(in.data(), in.data(), wetL.data(), wetR.data(), dryL.data(), dryR.data(), length);
+      Biquad hp, lp;
+      hp.SetCoeffs(DesignBandPass(1000., 0.41, fs)); // 350 Hz to 2.8 kHz, two sections
+      lp.SetCoeffs(DesignBandPass(1000., 0.41, fs));
+      const int split = static_cast<int>(((p.source - p.listener).Length() / SpeedOfSound(s.room.temperatureC) + 0.08) * fs);
+      double early = 0., late = 0.;
+      for (int i = 0; i < length; i++)
+      {
+        const double v = lp.Process(hp.Process(wetL[i] + dryL[i]));
+        (i < split ? early : late) += v * v;
+      }
+      error += (10. * std::log10(early / late) - p.c80) / 3.;
+    }
+    std::printf("     %-28s C80 %+.1f dB from the measurements\n", real.name, error);
+    CHECK_MSG(std::abs(error) < 3., "%s: C80 %+.1f dB from the measurements", real.name, error);
+  }
+}
+
 TEST_CASE("Early diffuse field: specular images keep (1 - s)^order of their energy, decorrelated channels")
 {
   const double fs = 48000.;
