@@ -4,7 +4,7 @@ Guidance for coding agents (and humans) working on VibeReverb. Keep it current: 
 
 ## Project
 
-VibeReverb is a spatial reverb plug-in by VibeOrgan (GPL v3): VST3, CLAP and a standalone app for Windows 10/11 x64, built with iPlug2. Current version: **1.5.0** (see `CMakeLists.txt`).
+VibeReverb is a spatial reverb plug-in by VibeOrgan (GPL v3): VST3, CLAP and a standalone app for Windows 10/11 x64, built with iPlug2. Current version: **1.6.0** (see `CMakeLists.txt`).
 
 The engine models a room (shoebox or polygon, materials, image sources), an early diffuse field, a late FDN reverb with 12-band frequency-dependent decay, then renders through microphone arrays (stereo, 5.1, 7.1) or a binaural head model. Plan and design decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). User-facing description: [docs/USER_GUIDE.md](docs/USER_GUIDE.md). Sources for every technique: [docs/REFERENCES.md](docs/REFERENCES.md).
 
@@ -15,6 +15,7 @@ The engine models a room (shoebox or polygon, materials, image sources), an earl
 - **1.4.1** – Microphones tab: both lobes of a figure-8 are drawn alike (rear lobe filled too) with **+** / **−** signs; the room plan draws the rear line in proportion. Drawing only, the sound is unchanged.
 - **1.4.2** – Lighter CPU while values move: a settings change recomputes only what it affects (`ReverbEngine::Changes`), the recomputation interval is a time (`kDesignIntervalS`, 256 samples at 48 kHz), and the FDN and reflection-class filter designs run on a worker thread (`src/dsp/DesignWorker.*`, off during offline renders). Same sound; moving the size or positions is still costly (per-sample tap glides).
 - **1.5.0** – Third feedback matrix, **Hadamard** (Sylvester at 4, 8, 16, 32 lines, Paley at 12 and 24); a change of matrix cross-fades over 30 ms. State version 5 (`kFdnMatrix` goes from two to three choices; the normalized A/B slot is converted). FDN outputs must stay read from the lines, before the matrix (US 8,345,887, see `docs/PATENTS.md` section 2).
+- **1.6.0** – Early/late balance matched to measured real rooms (`docs/ARCHITECTURE.md` §12.1): the late gain compensates the energy spread of the all-passes around the FDN, the early diffuse field also carries the specular orders 3 and up, and the FDN's input has the decay colour of the time before it. No parameter or state change, but sessions sound different (less tail in small rooms).
 
 ## Repository layout
 
