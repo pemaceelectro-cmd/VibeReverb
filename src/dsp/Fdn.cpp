@@ -17,6 +17,36 @@ bool IsPrime(int n)
   return true;
 }
 
+/** Hadamard matrix of order 12 (entries +-1), stored by columns: Paley's first
+ *  construction (1933), I + S with S skew-symmetric, from the squares modulo 11. */
+struct Paley12
+{
+  float column[12][12] {};
+  constexpr Paley12()
+  {
+    bool square[11] = {};
+    for (int x = 1; x < 11; x++) square[x * x % 11] = true;
+    for (int r = 0; r < 12; r++)
+      for (int c = 0; c < 12; c++)
+      {
+        float v = 1.f; // the diagonal and the first row
+        if (r != c && r > 0)
+          v = c == 0 ? -1.f : (square[(r - c + 11) % 11] ? 1.f : -1.f);
+        column[c][r] = v;
+      }
+  }
+};
+constexpr Paley12 kPaley12;
+
+/** Orders with a Hadamard matrix here: 12, 24 and the powers of two. Any other order
+ *  (none is offered, see Fdn::kOrders) falls back to the nested matrix. */
+constexpr bool HasHadamard(int n) { return n == 12 || n == 24 || (n & (n - 1)) == 0; }
+
+/** Column sign of the Sylvester matrix: (-1)^(i0 i1 + i2 i3), i0 the lowest bit of the
+ *  line index. This quadratic pattern is not a Walsh pattern, so no row of the matrix
+ *  is the pattern of an output channel (see Fdn.h). */
+constexpr float HadamardSign(int i) { return ((i & (i >> 1)) ^ ((i >> 2) & (i >> 3))) & 1 ? -1.f : 1.f; }
+
 } // namespace
 
 void Fdn::Prepare(double sampleRate)
@@ -90,6 +120,10 @@ void Fdn::SetOrder(int order)
       mSignX[m][i] = parity ? -1.f : 1.f;
     }
   }
+
+  // Input scaling of the Hadamard matrix. Paley's rows are no Walsh patterns: no signs needed.
+  for (int i = 0; i < n; i++)
+    mHadamardIn[i] = static_cast<float>((n % 12 == 0 ? 1. : HadamardSign(i)) / std::sqrt(double(n)));
 
   // Oscillator start phases spread over the circle.
   for (int i = 0; i < kMaxOrder; i++)
@@ -249,10 +283,37 @@ void Fdn::UpdateRotations()
   }
 }
 
-inline void Fdn::ApplyMatrix(float* v) const
+void Fdn::ApplyMatrix(MatrixType type, float* v) const
 {
   const int n = mOrder;
-  if (mMatrix == MatrixType::Householder || n == 4)
+  if (type == MatrixType::Hadamard && HasHadamard(n))
+  {
+    for (int i = 0; i < n; i++) v[i] *= mHadamardIn[i];
+    // Butterflies over the power-of-two part of the order: the whole matrix for 4, 8,
+    // 16 and 32 lines, and the factor H_2 of H_2 (x) H_12 for 24 lines.
+    const int base = n % 12 == 0 ? 12 : 1;
+    for (int h = base; h < n; h *= 2)
+      for (int start = 0; start < n; start += 2 * h)
+        for (int i = start; i < start + h; i++)
+        {
+          const float a = v[i], b = v[i + h];
+          v[i] = a + b;
+          v[i + h] = a - b;
+        }
+    if (base == 12)
+    {
+      for (int start = 0; start < n; start += 12)
+      {
+        float sum[12] = {};
+        for (int c = 0; c < 12; c++)
+          for (int r = 0; r < 12; r++)
+            sum[r] += kPaley12.column[c][r] * v[start + c];
+        for (int r = 0; r < 12; r++) v[start + r] = sum[r];
+      }
+    }
+    return;
+  }
+  if (type == MatrixType::Householder || n == 4)
   {
     // A = I - (2/N) 1 1^T
     float sum = 0.f;
@@ -287,6 +348,15 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
   // Maximum glide speed: 1/16 sample per sample (a pitch change of about 6 %).
   constexpr float kMaxGlide = 1.f / 16.f;
   float y[kMaxOrder];
+  float yNext[kMaxOrder]; // feedback through the next matrix during a cross-fade
+
+  // A new matrix was chosen: start a cross-fade (unless one is still running).
+  if (mMatrixFade <= 0.f && mMatrixTarget != mMatrix)
+  {
+    mMatrixNext = mMatrixTarget;
+    mMatrixFade = 1.f;
+  }
+  const float matrixStep = static_cast<float>(1. / (0.001 * kMatrixFadeMs * mFs));
 
   // Line all-pass gain: glides linearly, sample by sample, over kLineApGlideMs for the full range.
   const float apStep = static_cast<float>(kMaxLineAllpassGain / (0.001 * kLineApGlideMs * mFs));
@@ -388,7 +458,22 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
       mRotCounter = 0;
       UpdateRotations();
     }
-    ApplyMatrix(y);
+    if (mMatrixFade > 0.f)
+    {
+      std::copy(y, y + n, yNext);
+      ApplyMatrix(mMatrix, y);
+      ApplyMatrix(mMatrixNext, yNext);
+      for (int i = 0; i < n; i++)
+        y[i] = yNext[i] + mMatrixFade * (y[i] - yNext[i]);
+      mMatrixFade -= matrixStep;
+      if (mMatrixFade <= 0.f)
+      {
+        mMatrixFade = 0.f;
+        mMatrix = mMatrixNext;
+      }
+    }
+    else
+      ApplyMatrix(mMatrix, y);
 
     const float xl = inL[s] * mIoGain;
     const float xr = inR[s] * mIoGain;
@@ -409,6 +494,18 @@ void Fdn::Process(const float* inL, const float* inR, float* const* out, int nOu
       const float mag = std::sqrt(mOscCos[i] * mOscCos[i] + mOscSin[i] * mOscSin[i]);
       if (mag > 0.f) { mOscCos[i] /= mag; mOscSin[i] /= mag; }
     }
+  }
+}
+
+void Fdn::OutputGains(int out, float* gains) const
+{
+  // The same gains as in Process (step 3).
+  for (int i = 0; i < mOrder; i++)
+  {
+    if (out < 2)
+      gains[i] = i % 2 == out ? mSign[i] * mIoGain : 0.f;
+    else
+      gains[i] = (out == 2 ? mSign3[i] : mSignX[out - 3][i]) * mIoGain * 0.70710678f;
   }
 }
 

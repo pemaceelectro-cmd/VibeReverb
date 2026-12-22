@@ -35,7 +35,7 @@ enum EParams
 
   // --- Late reverb engine (M1) ---
   kFdnOrder,        // enum: 4, 8, 12, 16, 24, 32 delay lines
-  kFdnMatrix,       // enum: Householder, Nested Householder
+  kFdnMatrix,       // enum: Householder, Nested Householder, Hadamard (since state version 5)
   kDiffusion,       // %, input diffusion
   kModRate,         // Hz, delay modulation rate
   kModDepth,        // ms, delay modulation depth
@@ -138,8 +138,9 @@ inline constexpr int kAbsFirst[3] = { kAbsWallsFirst, kAbsCeilingFirst, kAbsFloo
 inline constexpr int kFdnOrderValues[] = { 4, 8, 12, 16, 24, 32 };
 
 /** Version of the state chunk written by SerializeState(). Increment when the layout changes. */
-constexpr int kStateVersion = 4; // 2: A/B slots after the parameters; 3: Mix replaced Dry and Wet;
-                                 // 4: Dry and Wet are back (same slots and ranges as before 3)
+constexpr int kStateVersion = 5; // 2: A/B slots after the parameters; 3: Mix replaced Dry and Wet;
+                                 // 4: Dry and Wet are back (same slots and ranges as before 3);
+                                 // 5: Hadamard added to the Matrix choices
 
 /** Lowest Dry and Wet level (dB): the path is off there. */
 constexpr double kLevelOffDb = -70.;
@@ -163,6 +164,10 @@ inline void DryWetDbFromMix(double mixPct, double& dryDb, double& wetDb)
   dryDb = mixPct >= 100. ? kLevelOffDb : toDb(std::cos(a));
   wetDb = mixPct <= 0. ? kLevelOffDb : toDb(std::sin(a));
 }
+
+/** Normalized Matrix value of a state older than version 5, which had two choices (0 and 1),
+    on the present scale of three (0, 0.5 and 1): the same matrix. */
+inline double MatrixNormalizedFromV4(double normalized) { return normalized >= 0.5 ? 0.5 : 0.; }
 
 /** Declares every parameter: name, range, default, unit and display shape. */
 void InitParameters(iplug::IPluginBase& plugin);

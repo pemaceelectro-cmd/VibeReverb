@@ -84,7 +84,7 @@ vr::dsp::ReverbSettings VibeReverb::ReadSettings() const
   auto value = [this](int idx) { return GetParam(idx)->Value(); };
   vr::dsp::ReverbSettings rs;
   rs.order = vr::kFdnOrderValues[std::clamp(GetParam(vr::kFdnOrder)->Int(), 0, 5)];
-  rs.matrix = GetParam(vr::kFdnMatrix)->Int() ? vr::dsp::MatrixType::NestedHouseholder : vr::dsp::MatrixType::Householder;
+  rs.matrix = static_cast<vr::dsp::MatrixType>(std::clamp(GetParam(vr::kFdnMatrix)->Int(), 0, 2)); // same order as the menu
   rs.diffusion = value(vr::kDiffusion) / 100.;
   rs.modRateHz = value(vr::kModRate);
   rs.modDepthMs = value(vr::kModDepth);
@@ -260,6 +260,10 @@ int VibeReverb::UnserializeState(const IByteChunk& chunk, int startPos)
       other[vr::kDry] = GetParam(vr::kDry)->ToNormalized(dryDb);
       other[vr::kWet] = GetParam(vr::kWet)->ToNormalized(wetDb);
     }
+    // Before version 5 the Matrix parameter had two choices: rescale its normalized value.
+    // (The parameters themselves are stored as plain values: 0 and 1 mean the same matrices.)
+    if (version < 5 && static_cast<int>(other.size()) > vr::kFdnMatrix)
+      other[vr::kFdnMatrix] = vr::MatrixNormalizedFromV4(other[vr::kFdnMatrix]);
     mActiveSlot = active;
     mSlots[1 - active] = std::move(other);
   }
@@ -1379,7 +1383,7 @@ void VibeReverb::BuildUI(IGraphics* pGraphics)
                          [column](const IRECT& b) { return column(b).GetFromTop(148.f).GetFromBottom(52.f); }));
     page.push_back(place(new ITextControl(IRECT(),
                                           "More lines give a denser, smoother tail for more CPU. "
-                                          "The nested matrix mixes faster at 16 lines and above.",
+                                          "Hadamard mixes the lines most evenly at every order.",
                                           th::Body().WithAlign(EAlign::Near).WithVAlign(EVAlign::Top), COLOR_TRANSPARENT),
                          [column](const IRECT& b) { return column(b).GetFromTop(220.f).GetFromBottom(56.f); }));
     page.push_back(place(new LiveText(IRECT(),

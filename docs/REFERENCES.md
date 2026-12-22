@@ -31,6 +31,7 @@ Some sources were not consulted in full but are cited for the method they introd
 | Feedback delay network (FDN) | `src/dsp/Fdn.h` | Gerzon 1971–72 [10]; Stautner & Puckette 1982 [11]; Jot & Chaigne 1991 [12] |
 | Householder feedback matrix, A = I − (2/N)·1·1ᵀ | `src/dsp/Fdn.h` | Householder 1958 [13]; Jot 1992 [14] |
 | Nested Householder matrix (Kronecker product H₄ ⊗ H_{N/4}) | `src/dsp/Fdn.h` | Jot 1992 [14] |
+| Hadamard feedback matrix: Sylvester's construction (4, 8, 16, 32 lines) and Paley's of order 12 (12, 24 lines) | `src/dsp/Fdn.cpp` | Sylvester 1867 [50]; Paley 1933 [51]; Stautner & Puckette 1982 [11] |
 | Frequency-dependent decay: an attenuation filter per delay line, gain per band = −60 · delay / T60 dB | `src/dsp/AttenuationEq.h` | Jot & Chaigne 1991 [12] |
 | Attenuation filter as a graphic equalizer, least-squares design with the band interaction matrix | `src/dsp/AttenuationEq.h` | Välimäki & Liski 2017 [15]; Prawda, Schlecht & Välimäki 2019 [16] |
 | Mutually prime delay lengths spread over the room's mean free path | `src/dsp/Fdn.cpp` | Schroeder 1962 [17]; Jot & Chaigne [12] |
@@ -151,3 +152,5 @@ Links: a DOI where the work has one (it leads to the publisher's page), the AES 
 47. L. Savioja, J. Huopaniemi, T. Lokki & R. Väänänen, "Creating interactive virtual acoustic environments", *J. Audio Eng. Soc.* 47(9), 1999.
 48. J. A. Moorer, "About this reverberation business", *Computer Music Journal* 3(2), 1979, pp. 13–28.
 49. ISO 17497-1:2004, *Acoustics — Sound-scattering properties of surfaces — Part 1: Measurement of the random-incidence scattering coefficient in a reverberation room*.
+50. J. J. Sylvester, "Thoughts on inverse orthogonal matrices, simultaneous sign-successions, and tessellated pavements in two or more colours", *Philosophical Magazine* 34, 1867.
+51. R. E. A. C. Paley, "On orthogonal matrices", *Journal of Mathematics and Physics* 12, 1933.

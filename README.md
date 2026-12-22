@@ -5,7 +5,7 @@
 It combines:
 
 - **Early reflections** from a 2nd-order image-source model with frequency-dependent wall, ceiling and floor absorption.
-- **Late reverb** from a Feedback Delay Network (Householder matrix, adjustable order) whose decay is set on **12 adjustable frequency bands**, with delay modulation and output all-pass diffusion.
+- **Late reverb** from a Feedback Delay Network (Householder or Hadamard matrix, adjustable order) whose decay is set on **12 adjustable frequency bands**, with delay modulation and output all-pass diffusion.
 - **Rooms** as shoeboxes, free polygons or approximated church shapes, with source and listener placed on a plan view.
 - **Microphone arrays** (A/B, XY, ORTF, NOS, Blumlein, Decca tree, surround tree) with adjustable spacing, angle and polar pattern, and **stereo, 5.1, 7.1 and binaural** output.
 - **Dry and wet parametric EQs** with free band placement and per-band solo.
