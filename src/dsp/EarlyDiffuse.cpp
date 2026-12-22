@@ -31,12 +31,19 @@ double DiffuseEnvelope::EnergyAt(double t) const
 {
   if (scattering <= 0. || energyPerSample <= 0. || t < startS || t >= fadeEndS)
     return 0.;
-  // Share of the field scattered after n reflections since the direct sound.
-  const double n = (t - startS) * reflectionsPerS;
-  const double scattered = 1. - std::pow(1. - std::min(scattering, 1.), n);
   // Decay of the room's field since the emission (physical time).
   const double physical = std::max(0., t + timeOffsetS);
   const double decay = std::exp(-13.8155 * physical / std::max(midRt, 0.01));
+  // Share of the field that the image sources do not render. The number of
+  // reflections since the emission is taken as Poisson-distributed around its mean n:
+  // P_k = exp(-n) n^k / k!, and a path keeps (1 - s)^k of its energy specular.
+  const double s = std::min(scattering, 1.);
+  const double q = 1. - s;
+  const double n = physical * reflectionsPerS;
+  const double specular = std::exp(-n * s);                                        // all orders
+  const double rendered = std::exp(-n) * (1. + n * q + 0.5 * n * n * q * q);       // orders 0 to 2
+  const double higherOrders = std::max(0., specular - rendered);                   // orders 3 and up
+  const double share = (1. - specular) + higherOrders * std::min(1., s / kFullHigherOrders);
   // Hand-over to the late reverb.
   double fade = 1.;
   if (t > fadeStartS)
@@ -45,7 +52,7 @@ double DiffuseEnvelope::EnergyAt(double t) const
     const double c = std::cos(0.5 * kPi * std::min(x, 1.));
     fade = c * c;
   }
-  return energyPerSample * decay * scattered * fade;
+  return energyPerSample * decay * share * fade;
 }
 
 void EarlyDiffuse::Prepare(double sampleRate)
@@ -146,14 +153,20 @@ void EarlyDiffuse::Snap()
   mSnap = false;
 }
 
+float DecayColour(const AttenuationDesign& design, double seconds, double midRt, double fs, BiquadCoeffs (&sections)[kEqSections])
+{
+  const double t = std::max(0., seconds);
+  double broadbandDb = 0.;
+  AttenuationDesigner::SectionsForDelay(design, t * fs, sections, broadbandDb);
+  broadbandDb += 60. * t / std::max(midRt, 0.01);
+  return static_cast<float>(std::pow(10., std::clamp(broadbandDb, -60., 24.) / 20.));
+}
+
 void EarlyDiffuse::SetSpectrum(const AttenuationDesign& design, double centroidS, double midRt)
 {
-  BiquadCoeffs sections[kEqSections];
-  double broadbandDb = 0.;
-  AttenuationDesigner::SectionsForDelay(design, std::max(0., centroidS) * mFs, sections, broadbandDb);
   // The tap gains already decay with the mid-band time: only the colour relative to it is applied here.
-  broadbandDb += 60. * std::max(0., centroidS) / std::max(midRt, 0.01);
-  mEqGain = static_cast<float>(std::pow(10., std::clamp(broadbandDb, -60., 24.) / 20.));
+  BiquadCoeffs sections[kEqSections];
+  mEqGain = DecayColour(design, centroidS, midRt, mFs, sections);
   for (auto& ch : mEq)
     for (int k = 0; k < kEqSections; k++)
       ch[k].SetCoeffs(sections[k]);

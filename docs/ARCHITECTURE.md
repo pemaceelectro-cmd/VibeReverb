@@ -194,11 +194,11 @@ The FDN has N line outputs. Each output channel *j* takes a different **orthogon
 
 ### 5.7 Early diffuse field (1.3)
 
-The order-2 image sources are only the specular part of the early response, and the FDN starts around the median order-2 arrival. Between the direct sound and the tail, real rooms are filled by **scattered energy**: at each reflection a share *s* (the scattering coefficient, *Scattering* on the Materials tab) leaves in random directions, and after n reflections the scattered share of the field is 1 − (1 − *s*)ⁿ (Kuttruff; the coefficient of ISO 17497-1).
+The image sources stop at order 2, and the FDN starts around the median order-2 arrival. Between the direct sound and the tail, real rooms are also filled by **scattered energy** (at each reflection a share *s*, the scattering coefficient, *Scattering* on the Materials tab, leaves in random directions; Kuttruff; ISO 17497-1) and by the **specular reflections of order 3 and up**. The field renders both: whatever the images leave out of the energy of the room.
 
 * **Envelope** (energy per sample, physical time *t*, `src/dsp/EarlyDiffuse.h`):
-  `E(t) = E₀ · e^(−13.8 t / T_mid) · [1 − (1 − s)^n(t)] · W(t)`, with `n(t) = (t − t_direct) · c / l_mean`.
-  E₀ = 4πc / (V·fs) × source power × common gain², the same calibration as the late reverb (§3), so the field starts at zero with the direct sound and rises as reflections accumulate.
+  `E(t) = E₀ · e^(−13.8 t / T_mid) · [1 − Σₖ₌₀..₂ Pₖ(n) (1 − s)ᵏ] · W(t)`, with `Pₖ(n) = e⁻ⁿ nᵏ / k!` and `n(t) = t · c / l_mean`.
+  Pₖ is the share of the paths that have met k surfaces at time t after the emission, taken as Poisson-distributed around the mean n; the sum is the specular energy of the direct sound and of orders 1 and 2, which the image sources render. E₀ = 4πc / (V·fs) × source power × common gain², the same calibration as the late reverb (§3). The higher specular orders come in over the first 5 % of *s*, so that 0 % still turns the field off without a jump. Until 1.5.0 only the scattered share, 1 − (1 − s)ⁿ, was rendered: 2 to 4 dB of the energy between 10 and 60 ms was missing (§12.1).
 * **Hand-over.** W(t) is a cos² fade that starts when the FDN's first output arrives (late delay + shortest line) and lasts 35 ms + ¼ (longest − shortest line). It mirrors the measured build-up of the tail's energy, so the sum neither dips nor bumps (test: within −1.5/+2 dB of the levels around it, three room sizes).
 * **Rendering.** A sparse tapped delay line (Schroeder 1962, Moorer 1979) with fixed taps: random spacing from 0.4 ms growing by 0.6 % of the tap time, random signs, left and right sources alternately. A tap of local spacing D gets the amplitude √(2·E(t)·D). The taps never move: only their gains change, smoothed (60 ms) and ramped per chunk, so every parameter is click-free.
 * **Channels.** One tap set for all channels: the taps are dealt into 8 groups, and late channel *k* sums the groups with the signs of row *k* of a Sylvester–Hadamard matrix. The channels are mutually uncorrelated at full density for the cost of one set; they join the FDN outputs before the output all-passes, so the array gives them the same coherence as the tail (§5.6).
@@ -413,6 +413,34 @@ The test framework is **doctest** (single header, MIT) in `tests/`, run by CTest
 | Performance | A benchmark target reports ns/sample per configuration (informational, not pass/fail) |
 
 The offline renderer `vibereverb-render.exe` processes a WAV with a preset and writes the IR or the processed file, for listening tests and regression comparisons.
+
+### 12.1 Comparison with real rooms (2026-12-22)
+
+Published impulse responses, against the engine set to the same dimensions, positions and measured T30 (one absorption for all surfaces, Eyring inverted), omni pickup, Spatialization 100 %, default settings otherwise. C80 is taken from 350 Hz to 2.8 kHz and averaged over the positions. The loudspeakers of the rooms marked * are directional and modelled as cardioids (Source directivity 100 %).
+
+| Room | Volume | Positions | T30 at 1 kHz, measured / engine | C80 error, 1.5.0 | C80 error, now |
+|---|---|---|---|---|---|
+| Small room, FLAIR * | 86 m³ | 15 | 0.27 / 0.28 s | −8.5 dB | −1.5 dB |
+| Seminar room, HOMULA-RIR * | 268 m³ | 15 | 0.77 / 0.75 s | −6.1 dB | −3.9 dB |
+| Racquetball court | 454 m³ | 8 | 4.96 / 4.78 s | −1.8 dB | −0.7 dB |
+| Brahmssaal, Detmold * | 750 m³ | 5 | 1.18 / 1.19 s | −2.6 dB | −0.6 dB |
+| Konzerthaus, Detmold * | 4,600 m³ | 1 | 1.61 / 1.57 s | −2.1 dB | −0.8 dB |
+| Auditorium Arvedi, Cremona | 5,300 m³ | 10 | 1.51 / 1.51 s | −2.9 dB | −2.2 dB |
+| Nikolauskapelle, Aachen | 3,050 m³ | 21 | 4.38 / 4.21 s | −2.9 dB | −1.8 dB |
+| Chapter House, York Minster | 5,280 m³ | 18 | 5.21 / 4.97 s | −0.3 dB | +0.3 dB |
+| SS. Marcellino e Pietro, Cremona | 18,000 m³ | 10 | 3.72 / 3.69 s | +3.1 dB | +4.0 dB |
+
+The decay times were already right; the balance between early and late sound was not. Three causes, fixed in the engine:
+
+* **Tail level.** The all-passes around the FDN (input diffusion, output) spread the sound over some 30 ms without attenuating it, so the tail was too loud for its time: +7 to +8 dB in the small room (T60 0.3 s), +3 dB in the seminar room, under 1 dB in long decays. The late gain now divides by the energy gain of each all-pass on a decaying field, g² + (1 − g²)² x / (1 − g² x) with x = e^(13.8 M / T60), and takes the decay up to the FDN's input rather than up to its first output.
+* **Missing energy from 10 to 60 ms.** The specular orders 3 and up were not rendered (§5.7).
+* **Colour of the start of the tail.** The time before the FDN was decayed at the mid-band rate in every band: the treble of the tail was too loud (bass too weak) by 60 · t · (1/T60(f) − 1/T_mid) dB. A 12-band cascade on the FDN's two inputs, from the attenuation design, now applies the colour. It costs about 0.2 % of a core.
+
+With these, the energy from 60 ms on is within about 2 dB of the diffuse field in every room, at mid and high frequencies.
+
+What remains is in the model of the room, not in the reverb. The seminar room and the Arvedi auditorium have their absorption concentrated (curtains, seats), so their measured early decay is faster than their T30 (0.73 and 0.84 of it), which one uniform absorption cannot give. SS. Marcellino e Pietro has side chapels and a deep choir that hold sound back, and the distance from its source to the front wall is a guess. The heights of the Detmold rooms are deduced from their volumes, and the boxes for the Aachen chapel and the Arvedi auditorium are approximations. Real rooms also have a denser first 40 ms (normalized echo density at 20 ms 0.66 to 1.0, engine 0.24 to 0.76 at 20 % scattering, 0.50 to 0.85 at 60 %): raising *Scattering* gets closer. Tests: *Tail level* and *Real rooms* (four of these rooms, three positions each).
+
+Data (CC BY 4.0 unless noted; only numbers derived from them are used here): FLAIR (Zenodo 17037517), HOMULA-RIR (15053008), racquetball court (15739328), Detmold (4116247), Arvedi (20098848), Aachen (23312556), York (4040994, CC BY-NC-SA 4.0), ChurchIR (14901751).
 
 ---
 

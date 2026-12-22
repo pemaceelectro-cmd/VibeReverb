@@ -4,16 +4,21 @@
 // response. Real surfaces also scatter: at every reflection a fraction s of the
 // energy (the scattering coefficient) leaves in random directions, and after n
 // reflections the scattered share of the field is 1 - (1 - s)^n (Kuttruff,
-// "Room Acoustics", chapter on diffuse reflections). That energy builds up from
-// the direct sound on, long before the late reverb (the FDN) starts.
+// "Room Acoustics", chapter on diffuse reflections). The specular reflections of
+// order 3 and up are not rendered as images either, although many of them arrive
+// before the late reverb (the FDN) has built up. Both are rendered here, as one
+// diffuse field: whatever the images leave out of the energy of the room.
 //
 // It is rendered here by a sparse tapped delay line (Schroeder 1962, Moorer 1979):
 // fixed taps with random signs and random spacing, whose gains follow the energy
 // envelope of the scattered field
 //
-//   E(t) = E0 * exp(-13.8 t / T_mid) * (1 - (1 - s)^n(t)) * W(t)      per sample,
-//   n(t) = (t - t_direct) c / l_mean      (reflections since the direct sound),
+//   E(t) = E0 * exp(-13.8 t / T_mid) * (1 - sum_{k=0..2} P_k(n) (1 - s)^k) * W(t)   per sample,
+//   P_k(n) = exp(-n) n^k / k!,   n(t) = t c / l_mean,
 //
+// P_k being the share of the paths that have met k surfaces at time t after the
+// emission (Poisson-distributed around the mean n), and the sum the specular energy
+// of the direct sound and of the orders 1 and 2.
 // E0 = 4 pi c / (V fs) being the diffuse-field energy of the room for a source of
 // unit level at 1 m (the same calibration as the late reverb). W(t) is a cos^2
 // fade from 1 to 0 while the FDN builds up, so the field hands over to the late
@@ -54,6 +59,9 @@ struct DiffuseEnvelope
   double timeOffsetS = 0.;   // physical time minus wet-timeline time (the common delay removed by the spatialization)
   double reflectionsPerS = 100.; // c / mean free path
   double scattering = 0.;    // scattering coefficient s, 0..1 (0 = off)
+  // The higher specular orders come in over the first 5 % of s, so that s = 0 still
+  // turns the whole field off, without a jump.
+  static constexpr double kFullHigherOrders = 0.05;
   double midRt = 1.;         // mid-band decay time (s)
   double energyPerSample = 0.; // E0, including the source power, the common gain and the level control (squared)
   double fadeStartS = 0.1;   // the FDN starts: the fade-out begins
@@ -62,6 +70,13 @@ struct DiffuseEnvelope
   /** Energy per sample at wet-timeline time t (seconds). */
   double EnergyAt(double t) const;
 };
+
+/**
+ * The colour a field takes by decaying for `seconds` in the room, relative to its
+ * mid-band decay (midRt): exp(-6.9 t / T60(f)) / exp(-6.9 t / midRt), as filter
+ * sections from the FDN's attenuation design. Returns the broadband gain.
+ */
+float DecayColour(const AttenuationDesign& design, double seconds, double midRt, double fs, BiquadCoeffs (&sections)[kEqSections]);
 
 class EarlyDiffuse
 {
