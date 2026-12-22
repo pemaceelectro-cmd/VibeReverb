@@ -13,6 +13,17 @@
 // * A is a Householder matrix A = I - (2/N) 1 1^T (Jot 1992), or the Kronecker
 //   product H4 (x) H_(N/4) of two Householder matrices ("nested"), which mixes
 //   faster for large N. Both are orthogonal (lossless) and cost O(N).
+//   The third choice is a Hadamard matrix: every entry is +-1/sqrt(N), so each line
+//   feeds every line with the same energy, the most even mixing at any order.
+//   Orders 4, 8, 16 and 32 use Sylvester's construction (fast Walsh-Hadamard
+//   transform, O(N log N)), orders 12 and 24 Paley's matrix of order 12. (At N = 16
+//   the nested matrix also has entries of +-1/4 only: both mix equally well there.)
+//   The columns of Sylvester's matrix get fixed signs (HadamardSign in Fdn.cpp):
+//   without them its rows would be the Walsh patterns of the outputs below, and a
+//   surround channel would be the very signal fed back into one single line.
+//   The outputs are always read from the lines, before the matrix (docs/PATENTS.md).
+// * A change of matrix cross-fades the feedback from one matrix to the other. The
+//   mean of two orthogonal matrices never amplifies, so the loop stays stable.
 // * H_i(z) is the 12-band attenuation cascade of AttenuationEq.h.
 // * Line all-pass: the last kLineAllpassShare of each line's loop delay is a
 //   Schroeder all-pass (Schroeder 1962; Gardner 1992, Dattorro 1997 use all-passes
@@ -45,7 +56,8 @@ namespace vr::dsp {
 enum class MatrixType
 {
   Householder = 0,
-  NestedHouseholder
+  NestedHouseholder,
+  Hadamard
 };
 
 /**
@@ -83,6 +95,8 @@ public:
   static constexpr double kMaxLineAllpassGain = 0.6;
   /** Glide time of the all-pass gain over its full range (ms). */
   static constexpr double kLineApGlideMs = 50.;
+  /** Cross-fade time of a change of feedback matrix (ms). */
+  static constexpr double kMatrixFadeMs = 30.;
 
   /** Allocates every buffer for this sample rate. Not real-time safe. */
   void Prepare(double sampleRate);
@@ -94,7 +108,15 @@ public:
   void SetOrder(int order);
   int GetOrder() const { return mOrder; }
 
-  void SetMatrix(MatrixType type) { mMatrix = type; }
+  /** Chooses the feedback matrix; the network cross-fades to it over kMatrixFadeMs. */
+  void SetMatrix(MatrixType type) { mMatrixTarget = type; }
+  /** Jumps to the chosen matrix (use on reset). */
+  void SnapMatrix() { mMatrix = mMatrixNext = mMatrixTarget; mMatrixFade = 0.f; }
+
+  /** Multiplies v (one value per line) by a feedback matrix, without the rotations. */
+  void ApplyMatrix(MatrixType type, float* v) const;
+  /** Gains with which output `out` (0 to kMaxOutputs - 1) reads the lines. */
+  void OutputGains(int out, float* gains) const;
 
   /** Sets the target delay lengths from the size multiplier; current delays glide towards them. */
   void SetSize(double size);
@@ -151,11 +173,15 @@ public:
   double StoredEnergy() const;
 
 private:
-  inline void ApplyMatrix(float* v) const;
-
   double mFs = 48000.;
   int mOrder = 16;
+  // Feedback matrix in use, the one being faded in, and the one asked for. A choice
+  // made during a cross-fade waits for its end.
   MatrixType mMatrix = MatrixType::NestedHouseholder;
+  MatrixType mMatrixNext = MatrixType::NestedHouseholder;
+  MatrixType mMatrixTarget = MatrixType::NestedHouseholder;
+  float mMatrixFade = 0.f;                    // weight of mMatrix during a cross-fade (1 to 0), 0 = none
+  std::array<float, kMaxOrder> mHadamardIn {}; // column signs / sqrt(N) of the Hadamard matrix
 
   std::array<DelayLine, kMaxOrder> mLines;
   std::array<double, kMaxOrder> mBase {};    // base length at Size = 1 (samples)

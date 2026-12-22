@@ -193,9 +193,9 @@ TEST_CASE("Attenuation EQ: loop gain stays below 0 dB everywhere")
   CHECK_MSG(maxDb < 0., "max loop gain %g dB", maxDb);
 }
 
-TEST_CASE("FDN is lossless with the attenuation removed (both matrices, all orders)")
+TEST_CASE("FDN is lossless with the attenuation removed (every matrix, all orders)")
 {
-  for (MatrixType m : { MatrixType::Householder, MatrixType::NestedHouseholder })
+  for (MatrixType m : { MatrixType::Householder, MatrixType::NestedHouseholder, MatrixType::Hadamard })
   {
     for (int order : Fdn::kOrders)
     {
@@ -203,6 +203,7 @@ TEST_CASE("FDN is lossless with the attenuation removed (both matrices, all orde
       fdn.Prepare(48000.);
       fdn.SetOrder(order);
       fdn.SetMatrix(m);
+      fdn.SnapMatrix();
       fdn.SetLossless();
       fdn.SetModulation(0.5, 0.); // no modulation: integer delays
       // The rotations of the time-varying matrix are orthogonal: they keep the energy.
@@ -299,7 +300,7 @@ TEST_CASE("Random settings: output stays finite and decays")
   {
     ReverbSettings s;
     s.order = Fdn::kOrders[trial % 6];
-    s.matrix = (trial % 2) ? MatrixType::Householder : MatrixType::NestedHouseholder;
+    s.matrix = static_cast<MatrixType>((trial / 6 + trial) % 3); // every matrix meets every order
     for (int k = 0; k < kNumDecayBands; k++)
     {
       s.rt60[k] = kMinRt60 * std::pow(kMaxRt60 / kMinRt60, u(rng));
@@ -1024,6 +1025,26 @@ static void RunBenchmark()
     const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
     std::printf("  FDN order %2d: %6.2f %% of one core (%.0f ns per sample)\n", order, 100. * seconds / 10., 1e9 * seconds / total);
   }
+  // Feedback matrices, at the default order and at the largest.
+  for (int order : { 16, 24, 32 })
+    for (int m = 0; m < 3; m++)
+    {
+      ReverbEngine engine;
+      ReverbSettings s;
+      s.order = order;
+      s.matrix = static_cast<MatrixType>(m);
+      engine.SetSettings(s);
+      engine.Prepare(fs);
+      const auto t0 = std::chrono::high_resolution_clock::now();
+      for (int pos = 0; pos < total; pos += block)
+      {
+        for (int i = 0; i < block; i++) { inL[i] = 0.1f * noise(rng); inR[i] = 0.1f * noise(rng); }
+        engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+      }
+      const double seconds = std::chrono::duration<double>(std::chrono::high_resolution_clock::now() - t0).count();
+      const char* names[] = { "Householder", "nested", "Hadamard" };
+      std::printf("  order %2d, %-11s: %6.2f %% of one core\n", order, names[m], 100. * seconds / 10.);
+    }
   // Early diffuse field: its share of the default stereo case.
   for (double scattering : { 0., 0.2 })
   {
@@ -2028,6 +2049,145 @@ double EchoDensity(const std::vector<float>& y, int c, double fs)
       above += h;
   }
   return above / weightSum / 0.3173;
+}
+
+TEST_CASE("Hadamard matrix: orthogonal, equal entries, distinct from the output patterns")
+{
+  for (int order : Fdn::kOrders)
+  {
+    Fdn fdn;
+    fdn.Prepare(48000.);
+    fdn.SetOrder(order);
+    // Column c of the matrix is its answer to a unit vector.
+    std::vector<std::vector<float>> col(order, std::vector<float>(Fdn::kMaxOrder, 0.f));
+    double worstEntry = 0., worstDot = 0.;
+    for (int c = 0; c < order; c++)
+    {
+      col[c][c] = 1.f;
+      fdn.ApplyMatrix(MatrixType::Hadamard, col[c].data());
+      for (int r = 0; r < order; r++)
+        worstEntry = std::max(worstEntry, std::abs(std::abs(col[c][r]) * std::sqrt(double(order)) - 1.));
+      for (int p = 0; p <= c; p++)
+      {
+        double dot = 0.;
+        for (int r = 0; r < order; r++) dot += double(col[c][r]) * col[p][r];
+        worstDot = std::max(worstDot, std::abs(dot - (p == c ? 1. : 0.)));
+      }
+    }
+    CHECK_MSG(worstEntry < 1e-5, "order %d: entry off by %g", order, worstEntry);
+    CHECK_MSG(worstDot < 1e-5, "order %d: not orthogonal (%g)", order, worstDot);
+
+    // No output reads the lines with the signs of a row of the matrix: an output is
+    // never the signal fed back into one line (see Fdn.h and docs/PATENTS.md).
+    double worstRow = 0.;
+    for (int out = 0; out < Fdn::kMaxOutputs; out++)
+    {
+      float g[Fdn::kMaxOrder] = {};
+      fdn.OutputGains(out, g);
+      for (int r = 0; r < order; r++)
+      {
+        double dot = 0., power = 0.;
+        for (int i = 0; i < order; i++) { dot += double(g[i]) * col[i][r]; power += double(g[i]) * g[i]; }
+        worstRow = std::max(worstRow, std::abs(dot) / std::sqrt(power));
+      }
+    }
+    std::printf("     order %2d: largest correlation of an output with a matrix row %.2f\n", order, worstRow);
+    CHECK_MSG(worstRow < 0.95, "order %d: an output equals a matrix row (%.2f)", order, worstRow);
+  }
+  // States older than version 5 stored the Matrix choice among two.
+  CHECK(vr::MatrixNormalizedFromV4(0.) == 0.);
+  CHECK(vr::MatrixNormalizedFromV4(1.) == 0.5);
+}
+
+TEST_CASE("Feedback matrices: echo density, decay time, no click on a change")
+{
+  constexpr double fs = 48000.;
+  const char* names[] = { "Householder", "nested", "Hadamard" };
+
+  // 1. Echo density of the late reverb alone, every other smoothing off (fixed matrix, plain
+  // lines, no output diffusion), so that the matrix is what is measured.
+  double density[3][6] = {};
+  for (int o = 0; o < 6; o++)
+    for (int m = 0; m < 3; m++)
+    {
+      ReverbSettings s;
+      s.order = Fdn::kOrders[o];
+      s.matrix = static_cast<MatrixType>(m);
+      s.matrixModRad = 0.;
+      s.lineAllpassGain = 0.;
+      s.diffusion = 0.;
+      ReverbEngine engine;
+      engine.SetSettings(s);
+      engine.SetPartsEnabled(false, true);
+      engine.Prepare(fs);
+      std::vector<float> irL, irR;
+      RenderImpulseResponse(engine, static_cast<int>(0.4 * fs), irL, irR);
+      // Mean over 50 to 150 ms.
+      for (int k = 0; k <= 10; k++)
+        density[m][o] += EchoDensity(irL, static_cast<int>((0.05 + 0.01 * k) * fs), fs) / 11.;
+    }
+  for (int m = 0; m < 3; m++)
+  {
+    std::printf("     echo density 50-150 ms, %-11s:", names[m]);
+    for (int o = 0; o < 6; o++) std::printf("  N%d %.2f", Fdn::kOrders[o], density[m][o]);
+    std::printf("\n");
+  }
+  for (int o = 1; o < 6; o++) // at order 4 the Householder matrix is itself a Hadamard matrix
+    CHECK_MSG(density[2][o] > density[0][o], "N %d: Hadamard %.2f, Householder %.2f", Fdn::kOrders[o], density[2][o], density[0][o]);
+
+  // 2. The decay time does not depend on the matrix.
+  for (int order : { 12, 16 })
+  {
+    ReverbSettings s;
+    s.order = order;
+    s.matrix = MatrixType::Hadamard;
+    s.decayMode = vr::acoustics::DecayMode::Manual;
+    s.rt60 = Rt60Presets()[0].rt60;
+    s.room.width = 16.; s.room.length = 20.; s.room.height = 7.;
+    s.modDepthMs = 0.1;
+    s.matrixModRad = 0.;
+    s.lineAllpassGain = 0.;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.SetPartsEnabled(false, true);
+    engine.Prepare(fs);
+    std::vector<float> irL, irR;
+    RenderImpulseResponse(engine, static_cast<int>(3. * fs), irL, irR);
+    for (int k = 0; k < kNumDecayBands; k++)
+    {
+      const double fc = engine.GetDesign().freqs[k];
+      const double t30 = MeasureT30Averaged({ irL, irR }, fc, fs);
+      CHECK_MSG(std::abs(t30 - s.rt60[k]) <= 0.1 * s.rt60[k], "N %d, %g Hz: target %.2f s, measured %.2f s", order, fc, s.rt60[k], t30);
+    }
+  }
+
+  // 3. Changing the matrix while a sine plays makes no click, even when a new choice
+  // comes during a cross-fade.
+  {
+    ReverbSettings s;
+    ReverbEngine engine;
+    engine.SetSettings(s);
+    engine.Prepare(fs);
+    const int block = 64;
+    std::vector<float> inL(block), inR(block), outL(block), outR(block), all;
+    double phase = 0.;
+    for (int b = 0; b < 900; b++)
+    {
+      if (b == 300) { s.matrix = MatrixType::Hadamard; engine.SetSettings(s); }
+      if (b == 310) { s.matrix = MatrixType::Householder; engine.SetSettings(s); }
+      if (b == 600) { s.matrix = MatrixType::Hadamard; engine.SetSettings(s); }
+      for (int i = 0; i < block; i++)
+      {
+        inL[i] = inR[i] = static_cast<float>(0.5 * std::sin(phase));
+        phase += 2. * 3.14159265358979 * 220. / fs;
+      }
+      engine.Process(inL.data(), inR.data(), outL.data(), outR.data(), block);
+      all.insert(all.end(), outL.begin(), outL.end());
+    }
+    const double d2 = MaxSecondDifference(all, 21 * block);
+    std::printf("     matrix changes: largest second difference %.4f\n", d2);
+    CHECK_MSG(d2 < 0.03, "second difference %.4f", d2);
+  }
 }
 
 TEST_CASE("Line all-passes: denser start of the tail, no click on a gain change")

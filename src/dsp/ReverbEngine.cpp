@@ -442,6 +442,7 @@ void ReverbEngine::ConfigureFdn(Fdn& fdn, bool snap)
   fdn.SetLineAllpass(mTarget.lineAllpassGain);
   if (snap)
   {
+    fdn.SnapMatrix();
     fdn.SnapMatrixModulation();
     fdn.SnapLineAllpass();
   }

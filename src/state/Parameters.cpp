@@ -49,7 +49,7 @@ void InitParameters(iplug::IPluginBase& plugin)
 
   // Late reverb engine
   plugin.GetParam(kFdnOrder)->InitEnum("FDN order", 3, { "4 lines", "8 lines", "12 lines", "16 lines", "24 lines", "32 lines" });
-  plugin.GetParam(kFdnMatrix)->InitEnum("Matrix", 1, { "Householder", "Nested Householder" });
+  plugin.GetParam(kFdnMatrix)->InitEnum("Matrix", 1, { "Householder", "Nested Householder", "Hadamard" });
   plugin.GetParam(kDiffusion)->InitPercentage("Diffusion", 60.);
   plugin.GetParam(kModRate)->InitDouble("Mod rate", 0.4, 0.05, 2., 0.01, "Hz", 0, "", IParam::ShapeExp());
   plugin.GetParam(kModDepth)->InitDouble("Mod depth", 0.25, 0., 2., 0.01, "ms", 0, "", IParam::ShapePowCurve(2.));

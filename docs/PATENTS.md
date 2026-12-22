@@ -11,6 +11,7 @@ This file records, for every signal-processing and modelling method used in Vibe
 | Comb and all-pass reverberators | Schroeder, 1961–62 | Published more than 60 years ago. Any patents expired long ago |
 | Orthogonal feedback matrix / FDN | Gerzon 1971–72; Stautner & Puckette 1982; Jot & Chaigne 1991 | Published decades ago. Any patents from that period (20-year term) have expired. **⚠ To verify:** exact numbers and expiry of Jot / France Télécom filings from the early 1990s |
 | Householder feedback matrix | Householder 1958 (mathematics); Jot 1992 (FDN use) | A mathematical construct that was published long ago |
+| Hadamard feedback matrix (Sylvester's construction with fixed column signs, fast Walsh–Hadamard transform; Paley's matrix of order 12) | Sylvester 1867, Hadamard 1893, Paley 1933 (mathematics); Stautner & Puckette 1982 (FDN whose feedback matrix is a signed permutation of a 4 × 4 Hadamard matrix); Jot & Chaigne 1991 (any orthogonal matrix) | The matrix and its use in an FDN were published decades ago. **An active US patent (US 8,345,887, Sony) claims an FDN whose output channels are taken from the matrix output, with a Hadamard matrix in dependent claims:** VibeReverb takes its outputs before the matrix, see section 2. **⚠ To verify** by a professional before distribution |
 | Frequency-dependent decay by attenuation filters in each line | Jot & Chaigne 1991 | Same as above |
 | Graphic-EQ attenuation filters (least-squares interaction matrix) | Välimäki & Liski 2017; Prawda, Schlecht & Välimäki 2019 | Published as academic papers. **⚠ To verify:** whether any patent was filed. Fallback: a simpler proportional design (independent shelving and peaking per band) with a small loss of accuracy |
 | All-pass fractional delay interpolation | Laakso et al. 1996; Dattorro 1997 | Published textbook method, decades old |
@@ -48,6 +49,12 @@ This file records, for every signal-processing and modelling method used in Vibe
 | US 8,908,875 (US 2013/0202125) "Electronic device with digital reverberator" (scattering delay network) | E. De Sena et al. | Active, ~2032 | Delay lines between wall nodes joined by a **fixed** scattering matrix | Not used |
 | US 2002/0067836 "Method and device for artificial reverberation" | Parthus (Ceva) | Abandoned | Unitary tapped-delay reverberator | Not in force |
 | US 2024/0196159 "Rendering reverberation" | Nokia | Application | Early-reflection rendering from scene parameters; FDN with a fixed unitary matrix | Not used |
+
+**Hadamard matrix (checked 2026-12-22).** One active patent is close:
+
+| Document | Holder | Status (Google Patents) | What it claims (summary) | Relation to VibeReverb |
+|---|---|---|---|---|
+| US 8,345,887 "Computationally efficient synthetic reverberation" (priority 2007-02-23) | Sony Interactive Entertainment | Active, ~2030-08; only a US document is listed in the family | Independent claims 1 (processor), 9 (method) and 15 (system): delay lines, a matrix transform of their outputs, the transformed signals fed back to the lines' inputs, and **a subset of the elements of the matrix output** used as the multi-channel reverberation signal. Dependent claims: Hadamard matrix, 16 × 16, fast Walsh–Hadamard transform, rows with the most sign changes, 7.1 | The independent claims do not depend on the kind of matrix, so they concern the Householder matrices as much as this one. VibeReverb reads every output channel from the delay lines **before** the matrix (and before the rotations), with its own gains; no element of the matrix output is ever sent out. The column signs of our Hadamard matrix also ensure that no output pattern equals a row of the matrix (checked by a test for every order), so an output is not such an element under another name either. **Keep both properties.** **⚠ To verify** by a professional before distribution, in particular in the US |
 
 **Source directivity (checked 2026-12-19).** Documents read:
 
